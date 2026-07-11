@@ -14,6 +14,11 @@ export const Colors = {
     backgroundElement: '#F0F0F3',
     backgroundSelected: '#E0E1E6',
     textSecondary: '#60646C',
+    tint: '#3c87f7',
+    success: '#1f9254',
+    danger: '#d9433e',
+    onTint: '#ffffff',
+    border: '#E0E1E6',
   },
   dark: {
     text: '#ffffff',
@@ -21,6 +26,11 @@ export const Colors = {
     backgroundElement: '#212225',
     backgroundSelected: '#2E3135',
     textSecondary: '#B0B4BA',
+    tint: '#5b9dff',
+    success: '#3fc37a',
+    danger: '#ff6b66',
+    onTint: '#001531',
+    border: '#2E3135',
   },
 } as const;
 
@@ -63,3 +73,17 @@ export const Spacing = {
 
 export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
 export const MaxContentWidth = 800;
+
+// One accent color per weekday (Monday → Saturday), used to color-code the
+// Timetable screen so each day reads as visually distinct at a glance.
+// These work as accents on top of themed cards (badges, left-border
+// stripes) rather than full backgrounds, so the same values suit both
+// light and dark mode.
+export const WeekdayAccentColors = [
+  '#4F6EF7', // Monday — indigo
+  '#12B76A', // Tuesday — green
+  '#F79009', // Wednesday — amber
+  '#9E77ED', // Thursday — violet
+  '#EE46BC', // Friday — pink
+  '#06AED4', // Saturday — cyan
+] as const;

@@ -1,3 +1,10 @@
+// The navigation bar shown on web/PC — a bar pinned to the top, left-aligned
+// (brand name, then the nav items), instead of the bottom icons used on
+// mobile (see app-tabs.tsx). Expo Router automatically picks this file
+// over app-tabs.tsx when running on web, because of the ".web.tsx" suffix.
+//
+// `<TabSlot>` is where the actual screen content renders, underneath the bar.
+
 import {
   Tabs,
   TabList,
@@ -6,39 +13,82 @@ import {
   TabTriggerSlotProps,
   TabListProps,
 } from 'expo-router/ui';
-import { SymbolView } from 'expo-symbols';
+import { AndroidSymbol, SFSymbol, SymbolView } from 'expo-symbols';
 import { Pressable, useColorScheme, View, StyleSheet } from 'react-native';
 
-import { ExternalLink } from './external-link';
 import { ThemedText } from './themed-text';
 import { ThemedView } from './themed-view';
 
-import { Colors, MaxContentWidth, Spacing } from '@/constants/theme';
+import { Colors, Spacing } from '@/constants/theme';
+import { useAuth } from '@/context/auth-context';
 
 export default function AppTabs() {
+  const { user } = useAuth();
+  const isLecturer = user?.role === 'lecturer';
+
   return (
-    <Tabs>
-      <TabSlot style={{ height: '100%' }} />
+    <Tabs style={styles.tabs}>
       <TabList asChild>
         <CustomTabList>
           <TabTrigger name="home" href="/" asChild>
-            <TabButton>Home</TabButton>
+            <TabButton sf="house" md="home">
+              Home
+            </TabButton>
           </TabTrigger>
-          <TabTrigger name="explore" href="/explore" asChild>
-            <TabButton>Explore</TabButton>
+          <TabTrigger name="timetable" href="/timetable" asChild>
+            <TabButton sf="calendar" md="calendar_month">
+              Timetable
+            </TabButton>
+          </TabTrigger>
+          <TabTrigger name="scan" href="/scan" asChild>
+            <TabButton sf="qrcode.viewfinder" md="qr_code_scanner">
+              {isLecturer ? 'Session' : 'Scan'}
+            </TabButton>
+          </TabTrigger>
+          <TabTrigger name="register" href="/register" asChild>
+            <TabButton sf="list.clipboard" md="assignment">
+              Register
+            </TabButton>
+          </TabTrigger>
+          {isLecturer && (
+            <TabTrigger name="students" href="/students" asChild>
+              <TabButton sf="person.3" md="people">
+                Students
+              </TabButton>
+            </TabTrigger>
+          )}
+          <TabTrigger name="profile" href="/profile" asChild>
+            <TabButton sf="person" md="person">
+              Profile
+            </TabButton>
           </TabTrigger>
         </CustomTabList>
       </TabList>
+      <TabSlot style={styles.slot} />
     </Tabs>
   );
 }
 
-export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps) {
+type TabButtonProps = TabTriggerSlotProps & {
+  sf: SFSymbol; // icon name to use on iOS/macOS (SF Symbols)
+  md: AndroidSymbol; // icon name to use on Android/web (Material Symbols)
+};
+
+// One clickable item in the top bar: an icon + label, highlighted when it's the active tab.
+export function TabButton({ children, isFocused, sf, md, ...props }: TabButtonProps) {
+  const scheme = useColorScheme();
+  const colors = Colors[scheme === 'unspecified' ? 'light' : scheme];
+
   return (
-    <Pressable {...props} style={({ pressed }) => pressed && styles.pressed}>
+    <Pressable {...props} style={({ pressed }) => [styles.tabButtonPressable, pressed && styles.pressed]}>
       <ThemedView
-        type={isFocused ? 'backgroundSelected' : 'backgroundElement'}
+        type={isFocused ? 'backgroundSelected' : 'background'}
         style={styles.tabButtonView}>
+        <SymbolView
+          tintColor={isFocused ? colors.tint : colors.textSecondary}
+          name={{ ios: sf, android: md, web: md }}
+          size={18}
+        />
         <ThemedText type="small" themeColor={isFocused ? 'text' : 'textSecondary'}>
           {children}
         </ThemedText>
@@ -47,69 +97,58 @@ export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps
   );
 }
 
+// The bar itself: brand name on the left, then all the TabButtons
+// (passed in as `props.children` by the <TabList> above) laid out in a row.
 export function CustomTabList(props: TabListProps) {
-  const scheme = useColorScheme();
-  const colors = Colors[scheme === 'unspecified' ? 'light' : scheme];
-
   return (
-    <View {...props} style={styles.tabListContainer}>
+    <View {...props} style={styles.topBar}>
       <ThemedView type="backgroundElement" style={styles.innerContainer}>
         <ThemedText type="smallBold" style={styles.brandText}>
-          Expo Starter
+          BernyTrack
         </ThemedText>
 
         {props.children}
-
-        <ExternalLink href="https://docs.expo.dev" asChild>
-          <Pressable style={styles.externalPressable}>
-            <ThemedText type="link">Docs</ThemedText>
-            <SymbolView
-              tintColor={colors.text}
-              name={{ ios: 'arrow.up.right.square', web: 'link' }}
-              size={12}
-            />
-          </Pressable>
-        </ExternalLink>
       </ThemedView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  tabListContainer: {
-    position: 'absolute',
+  tabs: {
+    flex: 1,
+  },
+  slot: {
+    flex: 1,
+  },
+  topBar: {
     width: '100%',
-    padding: Spacing.three,
-    justifyContent: 'center',
-    alignItems: 'center',
-    flexDirection: 'row',
+    paddingHorizontal: Spacing.four,
+    paddingTop: Spacing.three,
+    alignItems: 'flex-start',
   },
   innerContainer: {
     paddingVertical: Spacing.two,
-    paddingHorizontal: Spacing.five,
-    borderRadius: Spacing.five,
+    paddingHorizontal: Spacing.three,
+    borderRadius: Spacing.three,
     flexDirection: 'row',
     alignItems: 'center',
-    flexGrow: 1,
-    gap: Spacing.two,
-    maxWidth: MaxContentWidth,
+    gap: Spacing.four,
   },
   brandText: {
-    marginRight: 'auto',
+    marginRight: Spacing.two,
   },
   pressed: {
     opacity: 0.7,
   },
-  tabButtonView: {
-    paddingVertical: Spacing.one,
-    paddingHorizontal: Spacing.three,
-    borderRadius: Spacing.three,
+  tabButtonPressable: {
+    borderRadius: Spacing.two,
   },
-  externalPressable: {
+  tabButtonView: {
     flexDirection: 'row',
-    justifyContent: 'center',
     alignItems: 'center',
     gap: Spacing.one,
-    marginLeft: Spacing.three,
+    paddingVertical: Spacing.one,
+    paddingHorizontal: Spacing.two,
+    borderRadius: Spacing.two,
   },
 });
