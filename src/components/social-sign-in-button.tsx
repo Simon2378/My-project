@@ -12,29 +12,43 @@
 // Once either is ready, swap this button's onPress for the real sign-in
 // call and pass the result into useAuth()'s signIn/signUp.
 
-import { Alert, Pressable, StyleSheet } from 'react-native';
+import { useState } from "react";
+import { Alert, Platform, Pressable, StyleSheet } from "react-native";
 
-import { AppleLogo, GoogleLogo } from '@/components/brand-logos';
-import { ThemedText } from '@/components/themed-text';
-import { Spacing } from '@/constants/theme';
-import { useTheme } from '@/hooks/use-theme';
+import { AppleLogo, GoogleLogo } from "@/components/brand-logos";
+import { ThemedText } from "@/components/themed-text";
+import { Spacing } from "@/constants/theme";
+import { useAuth } from "@/context/auth-context";
+import { useTheme } from "@/hooks/use-theme";
 
 export type SocialSignInButtonProps = {
-  provider: 'google' | 'apple';
+  provider: "google" | "apple";
 };
 
 export function SocialSignInButton({ provider }: SocialSignInButtonProps) {
   const theme = useTheme();
-  const isApple = provider === 'apple';
-  const label = isApple ? 'Continue with Apple' : 'Continue with Google';
+  const { signInWithProvider } = useAuth();
+  const [isLoading, setIsLoading] = useState(false);
+  const isApple = provider === "apple";
+  const label = isApple ? "Continue with Apple" : "Continue with Google";
 
-  function handlePress() {
-    Alert.alert(
-      `${isApple ? 'Apple' : 'Google'} sign-in not set up yet`,
-      isApple
-        ? 'This needs the "Sign in with Apple" capability on a paid Apple Developer account, wired up with expo-apple-authentication.'
-        : 'This needs a Google OAuth client ID from Google Cloud Console, wired up with expo-auth-session.',
-    );
+  async function handlePress() {
+    if (provider === "apple" && Platform.OS === "web") {
+      Alert.alert("Apple sign-in is not supported on web.");
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      await signInWithProvider(provider);
+    } catch (error) {
+      Alert.alert(
+        "Sign in failed",
+        error instanceof Error ? error.message : "Unable to sign in.",
+      );
+    } finally {
+      setIsLoading(false);
+    }
   }
 
   // Apple's own guidelines specify a plain black (or white) button rather
@@ -44,15 +58,28 @@ export function SocialSignInButton({ provider }: SocialSignInButtonProps) {
   return (
     <Pressable
       onPress={handlePress}
+      disabled={isLoading}
       style={({ pressed }) => [
         styles.button,
         isApple
-          ? { backgroundColor: '#000000' }
-          : { backgroundColor: theme.backgroundElement, borderWidth: 1, borderColor: theme.border },
-        { opacity: pressed ? 0.7 : 1 },
-      ]}>
-      {isApple ? <AppleLogo size={18} color="#ffffff" /> : <GoogleLogo size={18} />}
-      <ThemedText type="smallBold" style={isApple ? styles.appleLabel : undefined}>
+          ? { backgroundColor: "#000000" }
+          : {
+              backgroundColor: theme.backgroundElement,
+              borderWidth: 1,
+              borderColor: theme.border,
+            },
+        { opacity: pressed || isLoading ? 0.7 : 1 },
+      ]}
+    >
+      {isApple ? (
+        <AppleLogo size={18} color="#ffffff" />
+      ) : (
+        <GoogleLogo size={18} />
+      )}
+      <ThemedText
+        type="smallBold"
+        style={isApple ? styles.appleLabel : undefined}
+      >
         {label}
       </ThemedText>
     </Pressable>
@@ -61,14 +88,14 @@ export function SocialSignInButton({ provider }: SocialSignInButtonProps) {
 
 const styles = StyleSheet.create({
   button: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: Spacing.two,
     borderRadius: Spacing.two,
     paddingVertical: Spacing.three,
   },
   appleLabel: {
-    color: '#ffffff',
+    color: "#ffffff",
   },
 });

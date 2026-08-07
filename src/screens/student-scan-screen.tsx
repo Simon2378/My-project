@@ -14,57 +14,187 @@
 // `step` below is a state machine: exactly one of these shapes at a time,
 // and the JSX further down renders different UI for each one.
 
-import { useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useEffect, useState } from "react";
+import { ActivityIndicator, ScrollView, StyleSheet } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
-import { PrimaryButton } from '@/components/primary-button';
-import { QrScanner } from '@/components/qr-scanner';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { MaxContentWidth, Spacing } from '@/constants/theme';
-import { useAuth } from '@/context/auth-context';
+import {
+  AttendanceRosterList,
+  AttendanceRosterRow,
+} from "@/components/attendance-roster-list";
+import { PrimaryButton } from "@/components/primary-button";
+import { QrScanner } from "@/components/qr-scanner";
+import { ThemedText } from "@/components/themed-text";
+import { ThemedView } from "@/components/themed-view";
+import { MaxContentWidth, Spacing } from "@/constants/theme";
+import { useAuth } from "@/context/auth-context";
 import {
   decodeQrPayload,
+  listRecordsForSession,
   recordAttendance,
   validateCourseScan,
-} from '@/data/attendance-repository';
-import { findCourse } from '@/data/courses-repository';
-import { findDepartment } from '@/data/departments-repository';
-import { formatDateTime } from '@/data/format-date';
-import { checkAttendanceLocation } from '@/data/location-check';
-import { findStudentByStudentId } from '@/data/users-repository';
-import { AttendanceSession, Course } from '@/types/models';
+  validateDepartmentScan,
+} from "@/data/attendance-repository";
+import { findCourse } from "@/data/courses-repository";
+import { findDepartment } from "@/data/departments-repository";
+import { formatDateTime } from "@/data/format-date";
+import { checkAttendanceLocation } from "@/data/location-check";
+import {
+  findStudentByStudentId,
+  listStudentsForDepartmentLevel,
+} from "@/data/users-repository";
+import { registerUssdSession, submitUssdAttendance } from "@/data/ussd-service";
+import { AttendanceSession, Course } from "@/types/models";
 
 type Step =
-  | { kind: 'scan-course' } // step 1: waiting to scan the lecturer's course QR
-  | { kind: 'scan-student'; session: AttendanceSession; course?: Course } // step 2: waiting to scan an ID QR
-  | { kind: 'checking-location'; course?: Course } // step 3: confirming the device is on-site
+  | { kind: "scan-course" } // step 1: waiting to scan the lecturer's course QR
+  | { kind: "scan-student"; session: AttendanceSession; course?: Course } // step 2: waiting to scan an ID QR
+  | { kind: "checking-location"; course?: Course } // step 3: confirming the device is on-site
   | {
-      kind: 'success';
+      kind: "success";
       course?: Course;
       departmentName?: string;
       verifiedName: string;
-      method: 'self' | 'proxy-device';
+      method: "self" | "proxy-device";
       scannedAt: number;
     }
-  | { kind: 'error'; message: string };
+  | { kind: "error"; message: string };
 
 export default function StudentScanScreen() {
   const { user } = useAuth();
-  const [step, setStep] = useState<Step>({ kind: 'scan-course' });
+  const [step, setStep] = useState<Step>({ kind: "scan-course" });
+  const [rosterRows, setRosterRows] = useState<AttendanceRosterRow[]>([]);
+  const [ussdCode, setUssdCode] = useState<string | null>(null);
+  const [ussdDialString, setUssdDialString] = useState<string | null>(null);
+  const [ussdMessage, setUssdMessage] = useState<string | null>(null);
   // Bumping this forces the QrScanner component to remount (see its `key`
   // prop below), which resets its internal "already scanned once" lock so
   // the camera can scan again for the next attempt.
   const [scanKey, setScanKey] = useState(0);
 
-  if (!user || user.role !== 'student') return null;
+  if (!user || user.role !== "student") return null;
   const currentUser = user; // narrowed to StudentAccount from here on, used inside the closures below
+
+  useEffect(() => {
+    let isMounted = true;
+    (async () => {
+      try {
+        const students = await listStudentsForDepartmentLevel(
+          user.departmentId,
+          user.level,
+        );
+        if (!isMounted) return;
+        setRosterRows(
+          students.map((student) => ({
+            studentId: student.studentId,
+            name: student.fullName,
+            status: "pending",
+          })),
+        );
+      } catch (err) {
+        console.warn("Failed to load class roster:", err);
+        if (isMounted) setRosterRows([]);
+      }
+    })();
+    return () => {
+      isMounted = false;
+    };
+  }, [user]);
+
+  async function refreshRosterForSession(
+    session: AttendanceSession,
+    course?: Course,
+  ) {
+    try {
+      const roster = await listStudentsForDepartmentLevel(
+        course?.departmentId ?? currentUser.departmentId,
+        course?.level ?? currentUser.level,
+      );
+      const records = await listRecordsForSession(session.id);
+      const statusByStudentId = new Map(
+        records.map((record) => [record.studentId, record.status]),
+      );
+      setRosterRows(
+        roster.map((student) => ({
+          studentId: student.studentId,
+          name: student.fullName,
+          status:
+            (statusByStudentId.get(student.studentId) as
+              | "present"
+              | "absent"
+              | undefined) ?? "pending",
+        })),
+      );
+    } catch (err) {
+      console.warn("Failed to refresh class roster:", err);
+    }
+  }
 
   // Goes back to step 1 — used by both the "Scan Another" and "Try Again" buttons.
   function reset() {
     setScanKey((key) => key + 1);
-    setStep({ kind: 'scan-course' });
+    setStep({ kind: "scan-course" });
+    setUssdCode(null);
+    setUssdDialString(null);
+    setUssdMessage(null);
+  }
+
+  async function handleCreateUssdCode(
+    session: AttendanceSession,
+    course?: Course,
+  ) {
+    try {
+      const result = await registerUssdSession({
+        sessionId: session.id,
+        courseId: course?.id ?? session.courseId,
+        lecturerId: session.lecturerId,
+        expiresAt: session.expiresAt,
+      });
+      setUssdCode(result.code);
+      setUssdDialString(result.dialString);
+      setUssdMessage(result.instructions);
+    } catch (err) {
+      console.warn("Failed to create USSD code:", err);
+      setUssdMessage("We could not create a USSD code right now.");
+    }
+  }
+
+  async function handleUssdAttendance(session: AttendanceSession) {
+    if (!ussdCode) return;
+    try {
+      const result = await submitUssdAttendance({
+        code: ussdCode,
+        sessionId: session.id,
+        studentId: currentUser.studentId,
+      });
+      if (!result.ok) {
+        setUssdMessage(
+          result.reason || "USSD attendance could not be recorded.",
+        );
+        return;
+      }
+
+      const recordResult = await recordAttendance(
+        session,
+        currentUser.studentId,
+        currentUser.id,
+        "ussd",
+      );
+      if (!recordResult.ok) {
+        setUssdMessage(
+          recordResult.reason === "already-marked"
+            ? "Attendance was already recorded for this session."
+            : "The session is no longer active.",
+        );
+        return;
+      }
+
+      await refreshRosterForSession(session);
+      setUssdMessage("USSD attendance recorded successfully.");
+    } catch (err) {
+      console.warn("Failed to submit USSD attendance:", err);
+      setUssdMessage("USSD attendance could not be recorded.");
+    }
   }
 
   // Called with whatever text the camera scanned in step 1. The course QR
@@ -72,48 +202,79 @@ export default function StudentScanScreen() {
   // currently has a session open for it.
   async function handleCourseScan(data: string) {
     const payload = decodeQrPayload(data);
-    if (!payload || payload.kind !== 'course') {
-      setStep({ kind: 'error', message: 'That QR code is not a course attendance code.' });
-      return;
-    }
-    const result = await validateCourseScan(payload.courseId);
-    if (!result.ok) {
+    if (
+      !payload ||
+      (payload.kind !== "course" && payload.kind !== "department")
+    ) {
       setStep({
-        kind: 'error',
-        message: 'No attendance session is open for this course right now. Ask your lecturer to start one.',
+        kind: "error",
+        message: "That QR code is not a valid attendance code.",
       });
       return;
     }
-    // Valid, currently-open session — move on to step 2, remembering which session/course it was.
+
+    const result =
+      payload.kind === "course"
+        ? await validateCourseScan(payload.courseId)
+        : await validateDepartmentScan(payload.departmentId);
+
+    if (!result.ok) {
+      setStep({
+        kind: "error",
+        message:
+          "No attendance session is open for this course or department right now. Ask your lecturer to start one.",
+      });
+      return;
+    }
+
     const course = await findCourse(result.session.courseId);
-    setStep({ kind: 'scan-student', session: result.session, course });
+    await refreshRosterForSession(result.session, course);
+    await handleCreateUssdCode(result.session, course);
+    setStep({ kind: "scan-student", session: result.session, course });
   }
 
   // Called with whatever text the camera scanned in step 2.
-  async function handleStudentScan(data: string, session: AttendanceSession, course?: Course) {
+  async function handleStudentScan(
+    data: string,
+    session: AttendanceSession,
+    course?: Course,
+  ) {
     const payload = decodeQrPayload(data);
-    if (!payload || payload.kind !== 'student-id') {
-      setStep({ kind: 'error', message: 'That QR code is not a student ID code.' });
+    if (!payload || payload.kind !== "student-id") {
+      setStep({
+        kind: "error",
+        message: "That QR code is not a student ID code.",
+      });
       return;
     }
     const student = await findStudentByStudentId(payload.studentId);
     if (!student) {
-      setStep({ kind: 'error', message: 'No student found for that ID card.' });
+      setStep({ kind: "error", message: "No student found for that ID card." });
       return;
     }
 
     // Both QR codes checked out — now confirm the device is actually at
     // the attendance location before this counts as present.
-    setStep({ kind: 'checking-location', course });
+    setStep({ kind: "checking-location", course });
     const locationResult = await checkAttendanceLocation();
     if (!locationResult.ok) {
       const message =
-        locationResult.reason === 'permission-denied'
-          ? 'Location access is needed to confirm attendance. Please allow location permission and try again.'
-          : `You need to be at the attendance location to check in${
-              locationResult.distanceMeters ? ` (about ${Math.round(locationResult.distanceMeters)}m away right now)` : ''
-            }.`;
-      setStep({ kind: 'error', message });
+        locationResult.reason === "permission-denied"
+          ? "Location access is needed to confirm attendance. Please allow location permission and try again."
+          : locationResult.reason === "services-disabled"
+            ? "Turn on device location services before trying to mark attendance."
+            : locationResult.reason === "mocked"
+              ? "A mock or spoofed location was detected. Disable any mock GPS app, emulator, VPN/proxy, or similar tool and try again."
+              : locationResult.reason === "low-accuracy"
+                ? "We could not verify a precise enough GPS signal. Move outdoors and try again."
+                : locationResult.reason === "unstable"
+                  ? "Your location changed too much while we were verifying it. Please try again from the same spot."
+                  : `You need to be at the attendance location to check in${
+                      locationResult.distanceMeters
+                        ? ` (about ${Math.round(locationResult.distanceMeters)}m away right now)`
+                        : ""
+                    }.`;
+      setStep({ kind: "error", message });
       return;
     }
 
@@ -121,19 +282,27 @@ export default function StudentScanScreen() {
     // whoever's logged in on this phone, it's a normal self check-in.
     // If it belongs to someone else, this phone is just being used as a
     // scanner for a friend without one — still valid, just tagged differently.
-    const method = student.id === currentUser.id ? 'self' : 'proxy-device';
-    const result = await recordAttendance(session, payload.studentId, currentUser.id, method);
+    const method = student.id === currentUser.id ? "self" : "proxy-device";
+    const result = await recordAttendance(
+      session,
+      payload.studentId,
+      currentUser.id,
+      method,
+    );
     if (!result.ok) {
       const message =
-        result.reason === 'already-marked'
-          ? 'Attendance was already marked for this student in this session.'
-          : 'This session is no longer active.';
-      setStep({ kind: 'error', message });
+        result.reason === "already-marked"
+          ? "Attendance was already marked for this student in this session."
+          : "This session is no longer active.";
+      setStep({ kind: "error", message });
       return;
     }
-    const department = course ? await findDepartment(course.departmentId) : undefined;
+    await refreshRosterForSession(session, course);
+    const department = course
+      ? await findDepartment(course.departmentId)
+      : undefined;
     setStep({
-      kind: 'success',
+      kind: "success",
       course,
       departmentName: department?.name,
       verifiedName: student.fullName,
@@ -143,27 +312,32 @@ export default function StudentScanScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top']}>
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <ThemedView style={styles.container}>
           <ThemedText type="title" style={styles.title}>
             Scan Attendance
           </ThemedText>
 
-          {step.kind === 'scan-course' && (
+          {step.kind === "scan-course" && (
             <>
               <ThemedText themeColor="textSecondary">
                 Step 1 of 2 — scan the course QR code shown by your lecturer.
               </ThemedText>
+              <AttendanceRosterList
+                title="Class roster"
+                subtitle="See who is present or still pending for the active session."
+                rows={rosterRows}
+              />
               <QrScanner key={scanKey} onScanned={handleCourseScan} />
             </>
           )}
 
-          {step.kind === 'scan-student' && (
+          {step.kind === "scan-student" && (
             <>
               <ThemedText themeColor="textSecondary">
-                Step 2 of 2 — now scan the student ID QR code (your own, or the ID card of whoever is
-                checking in) to confirm identity.
+                Step 2 of 2 — now scan the student ID QR code (your own, or the
+                ID card of whoever is checking in) to confirm identity.
               </ThemedText>
               {step.course && (
                 <ThemedView type="backgroundElement" style={styles.infoCard}>
@@ -173,14 +347,40 @@ export default function StudentScanScreen() {
                   </ThemedText>
                 </ThemedView>
               )}
+              <AttendanceRosterList
+                title="Attendance list"
+                subtitle="Your lecturer controls who is marked present or absent."
+                rows={rosterRows}
+              />
+              {ussdDialString && (
+                <ThemedView type="backgroundElement" style={styles.infoCard}>
+                  <ThemedText type="smallBold">USSD fallback</ThemedText>
+                  <ThemedText type="small" themeColor="textSecondary">
+                    Dial {ussdDialString} from a basic phone to mark attendance
+                    if QR is not available.
+                  </ThemedText>
+                  {ussdMessage ? (
+                    <ThemedText type="small" themeColor="textSecondary">
+                      {ussdMessage}
+                    </ThemedText>
+                  ) : null}
+                  <PrimaryButton
+                    label="Mark me present with USSD"
+                    onPress={() => handleUssdAttendance(step.session)}
+                    style={styles.actionButton}
+                  />
+                </ThemedView>
+              )}
               <QrScanner
                 key={scanKey}
-                onScanned={(data) => handleStudentScan(data, step.session, step.course)}
+                onScanned={(data) =>
+                  handleStudentScan(data, step.session, step.course)
+                }
               />
             </>
           )}
 
-          {step.kind === 'checking-location' && (
+          {step.kind === "checking-location" && (
             <ThemedView type="backgroundElement" style={styles.resultCard}>
               <ActivityIndicator />
               <ThemedText type="small" themeColor="textSecondary">
@@ -189,13 +389,15 @@ export default function StudentScanScreen() {
             </ThemedView>
           )}
 
-          {step.kind === 'success' && (
+          {step.kind === "success" && (
             <ThemedView type="backgroundElement" style={styles.resultCard}>
               <ThemedText type="subtitle" themeColor="success">
                 Attendance marked
               </ThemedText>
               <ThemedText type="smallBold">{step.course?.code}</ThemedText>
-              <ThemedText themeColor="textSecondary">{step.course?.title}</ThemedText>
+              <ThemedText themeColor="textSecondary">
+                {step.course?.title}
+              </ThemedText>
               {step.departmentName ? (
                 <ThemedText type="small" themeColor="textSecondary">
                   {step.departmentName}
@@ -203,22 +405,55 @@ export default function StudentScanScreen() {
               ) : null}
               <ThemedText type="small" style={styles.verifiedLine}>
                 Verified: {step.verifiedName}
-                {step.method === 'proxy-device' ? ' (checked in via another device)' : ''}
+                {step.method === "proxy-device"
+                  ? " (checked in via another device)"
+                  : ""}
               </ThemedText>
               <ThemedText type="small" themeColor="textSecondary">
                 {formatDateTime(step.scannedAt)}
               </ThemedText>
-              <PrimaryButton label="Scan Another" onPress={reset} style={styles.actionButton} />
+              <AttendanceRosterList
+                title="Attendance list"
+                subtitle="The latest attendance status for your class."
+                rows={rosterRows}
+              />
+              {ussdDialString ? (
+                <ThemedView type="backgroundElement" style={styles.infoCard}>
+                  <ThemedText type="smallBold">USSD fallback</ThemedText>
+                  <ThemedText type="small" themeColor="textSecondary">
+                    {ussdDialString}
+                  </ThemedText>
+                  {ussdMessage ? (
+                    <ThemedText type="small" themeColor="textSecondary">
+                      {ussdMessage}
+                    </ThemedText>
+                  ) : null}
+                </ThemedView>
+              ) : null}
+              <PrimaryButton
+                label="Scan Another"
+                onPress={reset}
+                style={styles.actionButton}
+              />
             </ThemedView>
           )}
 
-          {step.kind === 'error' && (
+          {step.kind === "error" && (
             <ThemedView type="backgroundElement" style={styles.resultCard}>
               <ThemedText type="subtitle" themeColor="danger">
                 Couldn&apos;t confirm attendance
               </ThemedText>
               <ThemedText themeColor="textSecondary">{step.message}</ThemedText>
-              <PrimaryButton label="Try Again" onPress={reset} style={styles.actionButton} />
+              <AttendanceRosterList
+                title="Attendance list"
+                subtitle="The class roster is shown here while the session is active."
+                rows={rosterRows}
+              />
+              <PrimaryButton
+                label="Try Again"
+                onPress={reset}
+                style={styles.actionButton}
+              />
             </ThemedView>
           )}
         </ThemedView>
@@ -233,38 +468,38 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    alignItems: 'center',
+    alignItems: "center",
   },
   container: {
-    width: '100%',
+    width: "100%",
     maxWidth: MaxContentWidth,
     padding: Spacing.four,
     gap: Spacing.three,
-    alignItems: 'center',
+    alignItems: "center",
   },
   title: {
     fontSize: 32,
     lineHeight: 38,
-    alignSelf: 'flex-start',
+    alignSelf: "flex-start",
   },
   infoCard: {
-    alignSelf: 'stretch',
+    alignSelf: "stretch",
     borderRadius: Spacing.three,
     padding: Spacing.three,
     gap: Spacing.half,
   },
   resultCard: {
-    alignSelf: 'stretch',
+    alignSelf: "stretch",
     borderRadius: Spacing.three,
     padding: Spacing.four,
     gap: Spacing.one,
-    alignItems: 'flex-start',
+    alignItems: "flex-start",
   },
   verifiedLine: {
     marginTop: Spacing.one,
   },
   actionButton: {
     marginTop: Spacing.two,
-    alignSelf: 'stretch',
+    alignSelf: "stretch",
   },
 });

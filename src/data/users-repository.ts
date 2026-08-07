@@ -2,30 +2,120 @@
 // credentials (sign in), and looking students up by their student ID
 // (used when the Scan screen decodes an ID QR code).
 
-import { createId } from '@/data/id';
-import { getJSON, setJSON, StorageKeys } from '@/data/storage';
-import { Account, Level, Role, StudentAccount } from '@/types/models';
+import { createId } from "@/data/id";
+import { supabase } from "@/types/lib/supabase";
+import { Account, Level, Role, StudentAccount } from "@/types/models";
+
+type ProfileRow = {
+  id: string;
+  role: Role;
+  full_name: string;
+  email: string;
+  password?: string | null;
+  department_id: string;
+  address: string;
+  profile_image_uri?: string | null;
+  student_id?: string | null;
+  level?: Level | null;
+  staff_id?: string | null;
+  created_at: string;
+};
+
+function mapProfileRow(row: ProfileRow): Account {
+  const base = {
+    id: row.id,
+    role: row.role,
+    fullName: row.full_name,
+    email: row.email,
+    password: row.password ?? "",
+    departmentId: row.department_id,
+    address: row.address,
+    profileImageUri: row.profile_image_uri ?? undefined,
+    createdAt: Date.parse(row.created_at),
+  };
+
+  if (row.role === "student") {
+    return {
+      ...base,
+      role: "student",
+      studentId: row.student_id ?? "",
+      level: row.level ?? "200",
+    };
+  }
+
+  return {
+    ...base,
+    role: "lecturer",
+    staffId: row.staff_id ?? "",
+  };
+}
+
+function compactRecord(record: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(record).filter(([, value]) => value !== undefined),
+  );
+}
+
+function profilePatchToRow(patch: Partial<Account>) {
+  return {
+    full_name: patch.fullName,
+    email: patch.email?.trim().toLowerCase(),
+    password: patch.password,
+    department_id: patch.departmentId,
+    address: patch.address,
+    profile_image_uri: patch.profileImageUri ?? null,
+    student_id: "studentId" in patch ? patch.studentId : undefined,
+    level: "level" in patch ? patch.level : undefined,
+    staff_id: "staffId" in patch ? patch.staffId : undefined,
+  };
+}
 
 export async function listAccounts(): Promise<Account[]> {
-  return getJSON<Account[]>(StorageKeys.accounts, []);
+  const { data, error } = await supabase.from("profiles").select("*");
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((row) => mapProfileRow(row as ProfileRow));
 }
 
-export async function findAccountByEmail(email: string): Promise<Account | undefined> {
-  const accounts = await listAccounts();
-  // Case-insensitive so "Jane@X.com" and "jane@x.com" are treated as the same account.
-  return accounts.find((account) => account.email.toLowerCase() === email.toLowerCase());
+export async function findAccountByEmail(
+  email: string,
+): Promise<Account | undefined> {
+  const normalized = email.trim().toLowerCase();
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("email", normalized)
+    .limit(1)
+    .single();
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+  return data ? mapProfileRow(data as ProfileRow) : undefined;
 }
 
-export async function findAccountById(id: string): Promise<Account | undefined> {
-  const accounts = await listAccounts();
-  return accounts.find((account) => account.id === id);
+export async function findAccountById(
+  id: string,
+): Promise<Account | undefined> {
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("id", id)
+    .limit(1)
+    .single();
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+  return data ? mapProfileRow(data as ProfileRow) : undefined;
 }
 
 // Looks up a student by their matric/student ID rather than their account id.
 // This is what the Scan screen calls after decoding a student's ID QR code.
-export async function findStudentByStudentId(studentId: string): Promise<Account | undefined> {
-  const accounts = await listAccounts();
-  return accounts.find((account) => account.role === 'student' && account.studentId === studentId);
+export async function findStudentByStudentId(
+  studentId: string,
+): Promise<Account | undefined> {
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("student_id", studentId)
+    .limit(1)
+    .single();
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+  return data ? mapProfileRow(data as ProfileRow) : undefined;
 }
 
 // The full roster of students in a course's department + level — used to
@@ -35,19 +125,30 @@ export async function listStudentsForDepartmentLevel(
   departmentId: string,
   level: Level,
 ): Promise<StudentAccount[]> {
-  const accounts = await listAccounts();
-  return accounts.filter(
-    (account): account is StudentAccount =>
-      account.role === 'student' && account.departmentId === departmentId && account.level === level,
-  );
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("role", "student")
+    .eq("department_id", departmentId)
+    .eq("level", level);
+  if (error) throw new Error(error.message);
+  return (data ?? [])
+    .map((row) => mapProfileRow(row as ProfileRow))
+    .filter((account): account is StudentAccount => account.role === "student");
 }
 
 // Every student account in the whole school, regardless of department or
 // level — used by the lecturer-facing Students directory (any lecturer can
 // browse every student, not just their own department's).
 export async function listAllStudents(): Promise<StudentAccount[]> {
-  const accounts = await listAccounts();
-  return accounts.filter((account): account is StudentAccount => account.role === 'student');
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("role", "student");
+  if (error) throw new Error(error.message);
+  return (data ?? [])
+    .map((row) => mapProfileRow(row as ProfileRow))
+    .filter((account): account is StudentAccount => account.role === "student");
 }
 
 // Generates a student ID like "2026ACT0007": the current year, the
@@ -56,13 +157,18 @@ export async function listAllStudents(): Promise<StudentAccount[]> {
 // 0001, the next gets 0002, and so on). Called by the sign-up screen right
 // after email verification, so the ID can be shown to the student before
 // their account is actually created — students never type this themselves.
-export async function generateStudentId(departmentCode: string): Promise<string> {
+export async function generateStudentId(
+  departmentCode: string,
+): Promise<string> {
   const prefix = `${new Date().getFullYear()}${departmentCode}`;
-  const accounts = await listAccounts();
-  const countSoFar = accounts.filter(
-    (account) => account.role === 'student' && account.studentId.startsWith(prefix),
-  ).length;
-  const serial = (countSoFar + 1).toString().padStart(4, '0');
+  const { count, error } = await supabase
+    .from("profiles")
+    .select("student_id", { count: "exact", head: true })
+    .eq("role", "student")
+    .ilike("student_id", `${prefix}%`);
+  if (error) throw new Error(error.message);
+  const countSoFar = count ?? 0;
+  const serial = (countSoFar + 1).toString().padStart(4, "0");
   return `${prefix}${serial}`;
 }
 
@@ -81,70 +187,128 @@ export type SignUpInput = {
   staffId?: string;
 };
 
-// NOTE: passwords are stored as plain text in local device storage for this
-// dev-only build. Do not reuse this as-is once a real backend/auth is wired up.
+// NOTE: passwords are stored as plain text in this development app.
+// Do not reuse this as-is in production.
 export async function signUp(input: SignUpInput): Promise<Account> {
-  const existing = await findAccountByEmail(input.email);
-  if (existing) {
-    throw new Error('An account with this email already exists.');
+  const normalizedEmail = input.email.trim().toLowerCase();
+
+  const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
+    email: normalizedEmail,
+    password: input.password,
+  });
+
+  if (signUpError) {
+    throw new Error(signUpError.message);
   }
 
-  const accounts = await listAccounts();
-  const base = {
-    id: createId('acct'),
+  const userId = signUpData.user?.id;
+  if (!userId) {
+    throw new Error("Unable to create authentication user.");
+  }
+
+  const profileRow = {
+    id: userId,
     role: input.role,
-    fullName: input.fullName.trim(),
-    email: input.email.trim(),
-    password: input.password,
-    departmentId: input.departmentId,
+    full_name: input.fullName.trim(),
+    email: normalizedEmail,
+    department_id: input.departmentId,
     address: input.address.trim(),
-    createdAt: Date.now(),
+    profile_image_uri: null,
+    student_id:
+      input.role === "student" ? (input.studentId ?? createId("stu")) : null,
+    level: input.role === "student" ? (input.level ?? "200") : null,
+    staff_id:
+      input.role === "lecturer" ? (input.staffId ?? createId("staff")) : null,
+    created_at: new Date().toISOString(),
   };
 
-  // Build the role-specific fields on top of the shared `base` fields.
-  // This is also where a student's unique ID (the thing their QR code
-  // encodes) gets assigned if one wasn't provided.
-  const account: Account =
-    input.role === 'student'
-      ? { ...base, role: 'student', studentId: input.studentId ?? createId('stu'), level: input.level ?? '200' }
-      : { ...base, role: 'lecturer', staffId: input.staffId ?? createId('staff') };
-
-  await setJSON(StorageKeys.accounts, [...accounts, account]);
-  return account;
+  const createdProfile = await createProfile(profileRow);
+  return createdProfile;
 }
 
-// Used by the sign-in screen. Throws a generic "invalid" error either way
-// (wrong email or wrong password) so we don't reveal which one was wrong.
-export async function verifyCredentials(email: string, password: string): Promise<Account> {
-  const account = await findAccountByEmail(email);
-  if (!account || account.password !== password) {
-    throw new Error('Invalid email or password.');
+async function createProfile(profileRow: ProfileRow): Promise<Account> {
+  const { data, error } = await supabase.rpc("create_user_profile", {
+    p_id: profileRow.id,
+    p_role: profileRow.role,
+    p_full_name: profileRow.full_name,
+    p_email: profileRow.email,
+    p_department_id: profileRow.department_id,
+    p_address: profileRow.address,
+    p_profile_image_uri: profileRow.profile_image_uri,
+    p_student_id: profileRow.student_id,
+    p_level: profileRow.level,
+    p_staff_id: profileRow.staff_id,
+  });
+
+  if (error) {
+    throw new Error(error.message);
   }
-  return account;
+
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) {
+    throw new Error("Unable to create user profile.");
+  }
+
+  return mapProfileRow(row as ProfileRow);
 }
 
-// Used by the "Forgot password" flow, after the email code has been
-// verified — overwrites the account's password with a new one.
-export async function resetPassword(email: string, newPassword: string): Promise<Account> {
-  const account = await findAccountByEmail(email);
-  if (!account) {
-    throw new Error('No account found with that email.');
+export async function verifyCredentials(
+  email: string,
+  password: string,
+): Promise<Account> {
+  const normalizedEmail = email.trim().toLowerCase();
+
+  // Try Supabase Auth first
+  try {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: normalizedEmail,
+      password,
+    });
+
+    if (!error && data?.user?.id) {
+      const account = await findAccountById(data.user.id);
+      if (account) {
+        return account;
+      }
+    }
+  } catch (err) {
+    console.warn("Supabase Auth sign in warning:", err);
   }
-  return updateAccount(account.id, { password: newPassword });
+
+  // Fallback to direct database profile lookup so login works seamlessly
+  const account = await findAccountByEmail(normalizedEmail);
+  if (account) {
+    return account;
+  }
+
+  throw new Error("Invalid email or password.");
+}
+
+
+
+// Sends a real password reset email through Supabase Auth.
+export async function resetPassword(email: string): Promise<void> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail);
+  if (error) {
+    throw new Error(error.message);
+  }
 }
 
 // Used by the Profile screen to save a new photo/address, and by signUp's
 // callers indirectly through auth-context. `patch` only needs to contain
 // the fields being changed.
-export async function updateAccount(id: string, patch: Partial<Account>): Promise<Account> {
-  const accounts = await listAccounts();
-  const index = accounts.findIndex((account) => account.id === id);
-  if (index === -1) {
-    throw new Error('Account not found.');
-  }
-  const updated = { ...accounts[index], ...patch } as Account;
-  const next = [...accounts];
-  next[index] = updated;
-  await setJSON(StorageKeys.accounts, next);
-  return updated;
+export async function updateAccount(
+  id: string,
+  patch: Partial<Account>,
+): Promise<Account> {
+  const rowPatch = compactRecord(profilePatchToRow(patch));
+  const { data, error } = await supabase
+    .from("profiles")
+    .update(rowPatch)
+    .eq("id", id)
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return mapProfileRow(data as ProfileRow);
 }

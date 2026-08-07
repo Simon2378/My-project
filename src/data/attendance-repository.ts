@@ -2,10 +2,18 @@
 // lecturer's session, turning session/student data into QR codes and back,
 // recording who checked in, and auto-marking absentees once time's up.
 
-import { createId } from '@/data/id';
-import { getJSON, setJSON, StorageKeys } from '@/data/storage';
-import { listStudentsForDepartmentLevel } from '@/data/users-repository';
-import { AttendanceRecord, AttendanceSession, AttendanceStatus, Level, VerificationMethod } from '@/types/models';
+import {
+  findStudentByStudentId,
+  listStudentsForDepartmentLevel,
+} from "@/data/users-repository";
+import { supabase } from "@/types/lib/supabase";
+import {
+  AttendanceRecord,
+  AttendanceSession,
+  AttendanceStatus,
+  Level,
+  VerificationMethod,
+} from "@/types/models";
 
 // How long the attendance window stays open after a lecturer starts a
 // session: students can scan in any time during these 30 minutes; once it
@@ -13,14 +21,20 @@ import { AttendanceRecord, AttendanceSession, AttendanceStatus, Level, Verificat
 // markAbsentForSession below).
 const SESSION_LIFETIME_MS = 30 * 60 * 1000;
 
-// The two kinds of QR codes this app ever shows or scans:
+// The kinds of QR codes this app ever shows or scans:
 // - 'course': fixed and permanent for that course — the same image every
 //   time, so it can be printed or left displayed. Scanning it only
 //   succeeds while a lecturer has an active session open for that course
 //   (see validateCourseScan below).
+// - 'department': fixed for a department and its level, so a lecturer can
+//   display the department QR instead of a course QR. It resolves to an
+//   active session in the same department when students scan it.
 // - 'student-id': shown on a student's profile (their "ID card"), identifies who they are.
 // Encoding it as JSON.stringify'd text is what actually goes into the QR image/scanner.
-export type QrPayload = { kind: 'course'; courseId: string } | { kind: 'student-id'; studentId: string };
+export type QrPayload =
+  | { kind: "course"; courseId: string }
+  | { kind: "department"; departmentId: string }
+  | { kind: "student-id"; studentId: string };
 
 export function encodeQrPayload(payload: QrPayload): string {
   return JSON.stringify(payload);
@@ -31,92 +45,217 @@ export function encodeQrPayload(payload: QrPayload): string {
 export function decodeQrPayload(raw: string): QrPayload | null {
   try {
     const parsed = JSON.parse(raw);
-    if (parsed?.kind === 'course' && parsed.courseId) return parsed;
-    if (parsed?.kind === 'student-id' && parsed.studentId) return parsed;
+    if (parsed?.kind === "course" && parsed.courseId) return parsed;
+    if (parsed?.kind === "department" && parsed.departmentId) return parsed;
+    if (parsed?.kind === "student-id" && parsed.studentId) return parsed;
     return null;
   } catch {
     return null;
   }
 }
 
+type AttendanceSessionRow = {
+  id: string;
+  course_id: string;
+  lecturer_id: string;
+  created_at: string;
+  expires_at: string;
+  closed_at: string | null;
+};
+
+type AttendanceRecordRow = {
+  id: string;
+  session_id: string;
+  course_id: string;
+  student_profile_id: string;
+  scanned_by_profile_id: string | null;
+  verification_method: VerificationMethod | null;
+  status: AttendanceStatus;
+  scanned_at: string;
+  overridden_by_profile_id: string | null;
+  overridden_at: string | null;
+};
+
+type AttendanceRecordRowWithStudent = AttendanceRecordRow & {
+  student: { student_id: string } | null;
+};
+
+function mapSessionRow(row: AttendanceSessionRow): AttendanceSession {
+  return {
+    id: row.id,
+    courseId: row.course_id,
+    lecturerId: row.lecturer_id,
+    createdAt: Date.parse(row.created_at),
+    expiresAt: Date.parse(row.expires_at),
+    closedAt: row.closed_at ? Date.parse(row.closed_at) : null,
+  };
+}
+
+function mapRecordRow(
+  row: AttendanceRecordRow,
+  studentId: string,
+): AttendanceRecord {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    courseId: row.course_id,
+    studentId,
+    scannedByAccountId: row.scanned_by_profile_id,
+    verificationMethod: row.verification_method,
+    status: row.status,
+    scannedAt: Date.parse(row.scanned_at),
+    overriddenByLecturerId: row.overridden_by_profile_id ?? undefined,
+    overriddenAt: row.overridden_at ? Date.parse(row.overridden_at) : undefined,
+  };
+}
+
 async function listSessions(): Promise<AttendanceSession[]> {
-  return getJSON<AttendanceSession[]>(StorageKeys.sessions, []);
+  const { data, error } = await supabase
+    .from("attendance_sessions")
+    .select("*");
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((row) => mapSessionRow(row as AttendanceSessionRow));
 }
 
 async function listRecords(): Promise<AttendanceRecord[]> {
-  return getJSON<AttendanceRecord[]>(StorageKeys.records, []);
+  const { data, error } = await supabase
+    .from("attendance_records")
+    .select("*, student:student_profile_id(student_id)");
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((row) =>
+    mapRecordRow(
+      row as AttendanceRecordRowWithStudent,
+      (row as AttendanceRecordRowWithStudent).student?.student_id ?? "",
+    ),
+  );
 }
 
 // Called when a lecturer taps "Start Session" — this is treated as the
 // start of class. This is what actually opens the 30-minute window;
 // the course's QR code itself never changes (see encodeQrPayload above).
-export async function createSession(courseId: string, lecturerId: string): Promise<AttendanceSession> {
-  const sessions = await listSessions();
-  const now = Date.now();
-  const session: AttendanceSession = {
-    id: createId('session'),
-    courseId,
-    lecturerId,
-    createdAt: now,
-    expiresAt: now + SESSION_LIFETIME_MS,
-    closedAt: null,
-  };
-  await setJSON(StorageKeys.sessions, [...sessions, session]);
-  return session;
+export async function createSession(
+  courseId: string,
+  lecturerId: string,
+): Promise<AttendanceSession> {
+  const expiresAt = new Date(Date.now() + SESSION_LIFETIME_MS).toISOString();
+  const { data, error } = await supabase
+    .from("attendance_sessions")
+    .insert([
+      { course_id: courseId, lecturer_id: lecturerId, expires_at: expiresAt },
+    ])
+    .select("*")
+    .single();
+
+  if (error || !data)
+    throw new Error(error?.message ?? "Unable to create session.");
+  return mapSessionRow(data as AttendanceSessionRow);
 }
 
 // Called when a lecturer taps "End Session" early (before the 30 minutes are up).
 export async function closeSession(sessionId: string): Promise<void> {
-  const sessions = await listSessions();
-  const next = sessions.map((session) =>
-    session.id === sessionId ? { ...session, closedAt: Date.now() } : session,
-  );
-  await setJSON(StorageKeys.sessions, next);
+  const { error } = await supabase
+    .from("attendance_sessions")
+    .update({ closed_at: new Date().toISOString() })
+    .eq("id", sessionId);
+  if (error) throw new Error(error.message);
 }
 
-export async function findSession(sessionId: string): Promise<AttendanceSession | undefined> {
-  const sessions = await listSessions();
-  return sessions.find((session) => session.id === sessionId);
+export async function findSession(
+  sessionId: string,
+): Promise<AttendanceSession | undefined> {
+  const { data, error } = await supabase
+    .from("attendance_sessions")
+    .select("*")
+    .eq("id", sessionId)
+    .limit(1)
+    .single();
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+  return data ? mapSessionRow(data as AttendanceSessionRow) : undefined;
 }
 
 // Used by the lecturer's Session screen: if they navigate away and come
 // back (or pick the same course again), this finds the still-running
 // session instead of making them start a brand new one.
-export async function getActiveSessionForCourse(courseId: string): Promise<AttendanceSession | undefined> {
-  const sessions = await listSessions();
-  const now = Date.now();
-  return sessions
-    .filter((session) => session.courseId === courseId && !session.closedAt && session.expiresAt > now)
-    .sort((a, b) => b.createdAt - a.createdAt)[0];
+export async function getActiveSessionForCourse(
+  courseId: string,
+): Promise<AttendanceSession | undefined> {
+  const now = new Date().toISOString();
+  const { data, error } = await supabase
+    .from("attendance_sessions")
+    .select("*")
+    .eq("course_id", courseId)
+    .is("closed_at", null)
+    .gt("expires_at", now)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+  return data && data.length > 0
+    ? mapSessionRow(data[0] as AttendanceSessionRow)
+    : undefined;
+}
+
+export async function getActiveSessionForDepartment(
+  departmentId: string,
+): Promise<AttendanceSession | undefined> {
+  const now = new Date().toISOString();
+  const { data, error } = await supabase
+    .from("attendance_sessions")
+    .select("*, course:course_id(id, department_id)")
+    .is("closed_at", null)
+    .gt("expires_at", now);
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+
+  const activeSessions = (data ?? [])
+    .map(
+      (row) =>
+        row as AttendanceSessionRow & {
+          course?: { id: string; department_id: string } | null;
+        },
+    )
+    .filter((row) => row.course?.department_id === departmentId)
+    .map(mapSessionRow)
+    .sort((a, b) => b.createdAt - a.createdAt);
+  return activeSessions[0];
+}
+
+export type ScanCourseResult =
+  | { ok: true; session: AttendanceSession }
+  | { ok: false; reason: "no-active-session" };
+
+export async function validateCourseScan(
+  courseId: string,
+): Promise<ScanCourseResult> {
+  const session = await getActiveSessionForCourse(courseId);
+  if (!session) return { ok: false, reason: "no-active-session" };
+  return { ok: true, session };
+}
+
+export async function validateDepartmentScan(
+  departmentId: string,
+): Promise<ScanCourseResult> {
+  const session = await getActiveSessionForDepartment(departmentId);
+  if (!session) return { ok: false, reason: "no-active-session" };
+  return { ok: true, session };
 }
 
 // Every session ever held for a course (live, closed, or expired),
 // earliest first — this is what turns into the "Week 1, Week 2, …" rows on
 // the attendance register (see screens/attendance-register-screen.tsx).
-export async function listSessionsForCourse(courseId: string): Promise<AttendanceSession[]> {
-  const sessions = await listSessions();
-  return sessions
-    .filter((session) => session.courseId === courseId)
-    .sort((a, b) => a.createdAt - b.createdAt);
-}
-
-export type ScanCourseResult =
-  | { ok: true; session: AttendanceSession }
-  | { ok: false; reason: 'no-active-session' };
-
-// Step 1 of the student's scan flow: the course QR they just scanned is
-// fixed and always the same, so this just checks whether a lecturer
-// currently has an active (not closed, not past its 30-minute window)
-// session open for that course.
-export async function validateCourseScan(courseId: string): Promise<ScanCourseResult> {
-  const session = await getActiveSessionForCourse(courseId);
-  if (!session) return { ok: false, reason: 'no-active-session' };
-  return { ok: true, session };
+export async function listSessionsForCourse(
+  courseId: string,
+): Promise<AttendanceSession[]> {
+  const { data, error } = await supabase
+    .from("attendance_sessions")
+    .select("*")
+    .eq("course_id", courseId)
+    .order("created_at", { ascending: true });
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+  return (data ?? []).map((row) => mapSessionRow(row as AttendanceSessionRow));
 }
 
 export type RecordAttendanceResult =
   | { ok: true; record: AttendanceRecord }
-  | { ok: false; reason: 'already-marked' | 'session-inactive' };
+  | { ok: false; reason: "already-marked" | "session-inactive" };
 
 // Step 2 of the student's scan flow: after scanning the student ID QR,
 // this actually writes the attendance record as 'present'. `studentId`
@@ -131,28 +270,56 @@ export async function recordAttendance(
   verificationMethod: VerificationMethod,
 ): Promise<RecordAttendanceResult> {
   if (session.closedAt || session.expiresAt < Date.now()) {
-    return { ok: false, reason: 'session-inactive' };
+    return { ok: false, reason: "session-inactive" };
   }
 
-  const records = await listRecords();
-  // Stop the same student from being recorded twice in one session.
-  const alreadyMarked = records.some(
-    (record) => record.sessionId === session.id && record.studentId === studentId,
-  );
-  if (alreadyMarked) return { ok: false, reason: 'already-marked' };
+  const student = await findStudentByStudentId(studentId);
+  if (!student) {
+    return { ok: false, reason: "session-inactive" };
+  }
+
+  const { data: existing, error: fetchError } = await supabase
+    .from("attendance_records")
+    .select("*")
+    .eq("session_id", session.id)
+    .eq("student_profile_id", student.id)
+    .limit(1);
+  if (fetchError && fetchError.code !== "PGRST116")
+    throw new Error(fetchError.message);
+  if (existing && existing.length > 0) {
+    return { ok: false, reason: "already-marked" };
+  }
 
   const record: AttendanceRecord = {
-    id: createId('record'),
+    id: "",
     sessionId: session.id,
     courseId: session.courseId,
     studentId,
     scannedByAccountId,
     verificationMethod,
-    status: 'present',
+    status: "present",
     scannedAt: Date.now(),
   };
-  await setJSON(StorageKeys.records, [...records, record]);
-  return { ok: true, record };
+
+  const { data, error } = await supabase
+    .from("attendance_records")
+    .insert([
+      {
+        session_id: session.id,
+        course_id: session.courseId,
+        student_profile_id: student.id,
+        scanned_by_profile_id: scannedByAccountId,
+        verification_method: verificationMethod,
+        status: "present",
+        scanned_at: new Date(record.scannedAt).toISOString(),
+      },
+    ])
+    .select("*")
+    .single();
+
+  if (error || !data)
+    throw new Error(error?.message ?? "Unable to save attendance record.");
+  return { ok: true, record: mapRecordRow(data, studentId) };
 }
 
 // Called once a session's 30-minute window closes (whether it timed out or
@@ -173,23 +340,28 @@ export async function markAbsentForSession(
     listRecordsForSession(session.id),
   ]);
 
-  const alreadyHasRecord = new Set(existingRecords.map((record) => record.studentId));
-  const missing = roster.filter((student) => !alreadyHasRecord.has(student.studentId));
+  const alreadyHasRecord = new Set(
+    existingRecords.map((record) => record.studentId),
+  );
+  const missing = roster.filter(
+    (student) => !alreadyHasRecord.has(student.studentId),
+  );
   if (missing.length === 0) return;
 
-  const allRecords = await listRecords();
-  const now = Date.now();
-  const absentRecords: AttendanceRecord[] = missing.map((student) => ({
-    id: createId('record'),
-    sessionId: session.id,
-    courseId: session.courseId,
-    studentId: student.studentId,
-    scannedByAccountId: null,
-    verificationMethod: null,
-    status: 'absent',
-    scannedAt: now,
+  const absentInserts = missing.map((student) => ({
+    session_id: session.id,
+    course_id: session.courseId,
+    student_profile_id: student.id,
+    scanned_by_profile_id: null,
+    verification_method: null,
+    status: "absent" as const,
+    scanned_at: new Date().toISOString(),
   }));
-  await setJSON(StorageKeys.records, [...allRecords, ...absentRecords]);
+
+  const { error } = await supabase
+    .from("attendance_records")
+    .insert(absentInserts);
+  if (error) throw new Error(error.message);
 }
 
 // Lets a lecturer manually correct a student's status after the session
@@ -205,58 +377,96 @@ export async function setAttendanceStatus(
   status: AttendanceStatus,
   lecturerId: string,
 ): Promise<AttendanceRecord> {
-  const records = await listRecords();
-  const index = records.findIndex(
-    (record) => record.sessionId === session.id && record.studentId === studentId,
-  );
-  const now = Date.now();
-
-  // Marking present this way means a lecturer granted it, not a real scan —
-  // record that explicitly rather than pretending the student scanned in.
-  const verificationMethod = status === 'present' ? 'lecturer-override' : null;
-
-  if (index === -1) {
-    // Shouldn't normally happen (markAbsentForSession covers the whole
-    // roster), but handle it defensively in case this is called for a
-    // student who somehow has no record yet for this session.
-    const record: AttendanceRecord = {
-      id: createId('record'),
-      sessionId: session.id,
-      courseId: session.courseId,
-      studentId,
-      scannedByAccountId: null,
-      verificationMethod,
-      status,
-      scannedAt: now,
-      overriddenByLecturerId: lecturerId,
-      overriddenAt: now,
-    };
-    await setJSON(StorageKeys.records, [...records, record]);
-    return record;
+  const student = await findStudentByStudentId(studentId);
+  if (!student) {
+    throw new Error("Student not found.");
   }
 
-  const updated: AttendanceRecord = {
-    ...records[index],
-    status,
-    verificationMethod,
-    overriddenByLecturerId: lecturerId,
-    overriddenAt: now,
-  };
-  const next = [...records];
-  next[index] = updated;
-  await setJSON(StorageKeys.records, next);
-  return updated;
+  const { data: existing, error: fetchError } = await supabase
+    .from("attendance_records")
+    .select("*")
+    .eq("session_id", session.id)
+    .eq("student_profile_id", student.id)
+    .limit(1);
+  if (fetchError && fetchError.code !== "PGRST116")
+    throw new Error(fetchError.message);
+
+  const now = new Date().toISOString();
+  const verificationMethod = status === "present" ? "lecturer-override" : null;
+
+  if (!existing || existing.length === 0) {
+    const { data, error } = await supabase
+      .from("attendance_records")
+      .insert([
+        {
+          session_id: session.id,
+          course_id: session.courseId,
+          student_profile_id: student.id,
+          scanned_by_profile_id: null,
+          verification_method: verificationMethod,
+          status,
+          scanned_at: now,
+          overridden_by_profile_id: lecturerId,
+          overridden_at: now,
+        },
+      ])
+      .select("*")
+      .single();
+
+    if (error || !data)
+      throw new Error(error?.message ?? "Unable to save attendance status.");
+    return mapRecordRow(data, studentId);
+  }
+
+  const { data, error } = await supabase
+    .from("attendance_records")
+    .update({
+      status,
+      verification_method: verificationMethod,
+      overridden_by_profile_id: lecturerId,
+      overridden_at: now,
+    })
+    .eq("id", existing[0].id)
+    .select("*")
+    .single();
+
+  if (error || !data)
+    throw new Error(error?.message ?? "Unable to update attendance status.");
+  return mapRecordRow(data, studentId);
 }
 
 // Used by the lecturer's Session screen to show the live "who's checked
 // in"/"who's absent" lists.
-export async function listRecordsForSession(sessionId: string): Promise<AttendanceRecord[]> {
-  const records = await listRecords();
-  return records.filter((record) => record.sessionId === sessionId);
+export async function listRecordsForSession(
+  sessionId: string,
+): Promise<AttendanceRecord[]> {
+  const { data, error } = await supabase
+    .from("attendance_records")
+    .select("*, student:student_profile_id(student_id)")
+    .eq("session_id", sessionId);
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+  return (data ?? []).map((row) =>
+    mapRecordRow(
+      row as AttendanceRecordRowWithStudent,
+      (row as AttendanceRecordRowWithStudent).student?.student_id ?? "",
+    ),
+  );
 }
 
 // Not used yet in a screen, but available for a future "my attendance history" view.
-export async function listRecordsForStudent(studentId: string): Promise<AttendanceRecord[]> {
-  const records = await listRecords();
-  return records.filter((record) => record.studentId === studentId);
+export async function listRecordsForStudent(
+  studentId: string,
+): Promise<AttendanceRecord[]> {
+  const student = await findStudentByStudentId(studentId);
+  if (!student) return [];
+
+  const { data, error } = await supabase
+    .from("attendance_records")
+    .select("*")
+    .eq("student_profile_id", student.id);
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+
+  return (data ?? []).map((row) =>
+    mapRecordRow(row as AttendanceRecordRow, studentId),
+  );
 }

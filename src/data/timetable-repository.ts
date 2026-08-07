@@ -1,11 +1,25 @@
-// Read-only access to the timetable (seeded in seed.ts).
+// Read-only access to the timetable stored in Supabase.
 
-import { listCoursesForDepartment } from '@/data/courses-repository';
-import { getJSON, StorageKeys } from '@/data/storage';
-import { Level, TimetableEntry } from '@/types/models';
+import { listCoursesForDepartment } from "@/data/courses-repository";
+import { supabase } from "@/types/lib/supabase";
+import { Level, TimetableEntry } from "@/types/models";
+
+function mapTimetableRow(row: any): TimetableEntry {
+  return {
+    id: row.id,
+    courseId: row.course_id ?? row.courseId,
+    day: row.day,
+    startTime: row.start_time ?? row.startTime,
+    endTime: row.end_time ?? row.endTime,
+    venue: row.venue,
+    lecturer: row.lecturer,
+  };
+}
 
 export async function listTimetableEntries(): Promise<TimetableEntry[]> {
-  return getJSON<TimetableEntry[]>(StorageKeys.timetable, []);
+  const { data, error } = await supabase.from("timetable_entries").select("*");
+  if (error) throw new Error(error.message);
+  return (data ?? []).map(mapTimetableRow);
 }
 
 // A timetable entry only stores a courseId, not a department/level directly,

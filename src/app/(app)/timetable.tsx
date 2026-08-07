@@ -8,52 +8,85 @@
 // stripe on each class card, and a matching course-code chip — purely
 // visual, just makes the week easy to scan at a glance.
 
-import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useEffect, useState } from "react";
+import { ScrollView, StyleSheet, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { MaxContentWidth, Spacing, WeekdayAccentColors } from '@/constants/theme';
-import { useAuth } from '@/context/auth-context';
-import { findCourse } from '@/data/courses-repository';
-import { listTimetableForDepartment } from '@/data/timetable-repository';
-import { Course, DayOfWeek, TimetableEntry } from '@/types/models';
+import { CourseQrModal } from "@/components/course-qr-modal";
+import { PrimaryButton } from "@/components/primary-button";
+import { ThemedText } from "@/components/themed-text";
+import { ThemedView } from "@/components/themed-view";
+import {
+  MaxContentWidth,
+  Spacing,
+  WeekdayAccentColors,
+} from "@/constants/theme";
+import { useAuth } from "@/context/auth-context";
+import { findCourse } from "@/data/courses-repository";
+import { listTimetableForDepartment } from "@/data/timetable-repository";
+import { Course, DayOfWeek, TimetableEntry } from "@/types/models";
 
-const DAYS: DayOfWeek[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const DAYS: DayOfWeek[] = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
 
 type EntryWithCourse = TimetableEntry & { course?: Course };
 
 function emptyGroups(): Record<DayOfWeek, EntryWithCourse[]> {
-  return { Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [] };
+  return {
+    Monday: [],
+    Tuesday: [],
+    Wednesday: [],
+    Thursday: [],
+    Friday: [],
+    Saturday: [],
+  };
 }
 
 export default function TimetableScreen() {
   const { user } = useAuth();
-  // One array per weekday, so the screen below can just loop over DAYS and
-  // render each day's classes in order.
-  const [entriesByDay, setEntriesByDay] = useState<Record<DayOfWeek, EntryWithCourse[]>>(emptyGroups());
+  const [selectedCourseForQr, setSelectedCourseForQr] = useState<Course | null>(null);
+  const [entriesByDay, setEntriesByDay] =
+    useState<Record<DayOfWeek, EntryWithCourse[]>>(emptyGroups());
 
   useEffect(() => {
     if (!user) return;
     (async () => {
-      const level = user.role === 'student' ? user.level : undefined;
-      const entries = await listTimetableForDepartment(user.departmentId, level);
-      // Attach each entry's Course details (code/title) so the UI doesn't
-      // have to look them up separately while rendering.
-      const withCourses = await Promise.all(
-        entries.map(async (entry) => ({ ...entry, course: await findCourse(entry.courseId) })),
-      );
-      const grouped = emptyGroups();
-      withCourses.forEach((entry) => grouped[entry.day].push(entry));
-      // Sort each day's classes by start time so they read top-to-bottom in order.
-      DAYS.forEach((day) => grouped[day].sort((a, b) => a.startTime.localeCompare(b.startTime)));
-      setEntriesByDay(grouped);
+      try {
+        const level = user.role === "student" ? user.level : undefined;
+        const entries = await listTimetableForDepartment(
+          user.departmentId,
+          level,
+        );
+        // Attach each entry's Course details (code/title) so the UI doesn't
+        // have to look them up separately while rendering.
+        const withCourses = await Promise.all(
+          entries.map(async (entry) => ({
+            ...entry,
+            course: await findCourse(entry.courseId),
+          })),
+        );
+        const grouped = emptyGroups();
+        withCourses.forEach((entry) => grouped[entry.day].push(entry));
+        // Sort each day's classes by start time so they read top-to-bottom in order.
+        DAYS.forEach((day) =>
+          grouped[day].sort((a, b) => a.startTime.localeCompare(b.startTime)),
+        );
+        setEntriesByDay(grouped);
+      } catch (err) {
+        console.warn("Failed to load timetable:", err);
+        setEntriesByDay(emptyGroups());
+      }
     })();
   }, [user]);
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top']}>
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <ThemedView style={styles.container}>
           <ThemedText type="title" style={styles.title}>
@@ -61,7 +94,8 @@ export default function TimetableScreen() {
           </ThemedText>
 
           {DAYS.map((day, index) => {
-            const accent = WeekdayAccentColors[index % WeekdayAccentColors.length];
+            const accent =
+              WeekdayAccentColors[index % WeekdayAccentColors.length];
             const dayEntries = entriesByDay[day];
             return (
               <ThemedView key={day} style={styles.daySection}>
@@ -73,7 +107,8 @@ export default function TimetableScreen() {
                   </View>
                   {dayEntries.length > 0 && (
                     <ThemedText type="small" themeColor="textSecondary">
-                      {dayEntries.length} class{dayEntries.length === 1 ? '' : 'es'}
+                      {dayEntries.length} class
+                      {dayEntries.length === 1 ? "" : "es"}
                     </ThemedText>
                   )}
                 </View>
@@ -87,14 +122,25 @@ export default function TimetableScreen() {
                     <ThemedView
                       key={entry.id}
                       type="backgroundElement"
-                      style={[styles.classRow, { borderLeftColor: accent }]}>
+                      style={[styles.classRow, { borderLeftColor: accent }]}
+                    >
                       <View style={styles.classInfo}>
-                        <View style={[styles.codeBadge, { backgroundColor: `${accent}22` }]}>
-                          <ThemedText type="smallBold" style={{ color: accent }}>
+                        <View
+                          style={[
+                            styles.codeBadge,
+                            { backgroundColor: `${accent}22` },
+                          ]}
+                        >
+                          <ThemedText
+                            type="smallBold"
+                            style={{ color: accent }}
+                          >
                             {entry.course?.code}
                           </ThemedText>
                         </View>
-                        <ThemedText type="small">{entry.course?.title}</ThemedText>
+                        <ThemedText type="small">
+                          {entry.course?.title}
+                        </ThemedText>
                         {entry.lecturer ? (
                           <ThemedText type="small" themeColor="textSecondary">
                             {entry.lecturer}
@@ -103,8 +149,20 @@ export default function TimetableScreen() {
                         <ThemedText type="small" themeColor="textSecondary">
                           {entry.venue}
                         </ThemedText>
+                        {entry.course && (
+                          <PrimaryButton
+                            label="Course QR"
+                            onPress={() => setSelectedCourseForQr(entry.course ?? null)}
+                            style={styles.qrBtn}
+                          />
+                        )}
                       </View>
-                      <View style={[styles.timePill, { backgroundColor: `${accent}18` }]}>
+                      <View
+                        style={[
+                          styles.timePill,
+                          { backgroundColor: `${accent}18` },
+                        ]}
+                      >
                         <ThemedText type="smallBold" style={{ color: accent }}>
                           {entry.startTime}
                         </ThemedText>
@@ -120,6 +178,12 @@ export default function TimetableScreen() {
           })}
         </ThemedView>
       </ScrollView>
+
+      <CourseQrModal
+        course={selectedCourseForQr}
+        visible={!!selectedCourseForQr}
+        onClose={() => setSelectedCourseForQr(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -130,10 +194,10 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    alignItems: 'center',
+    alignItems: "center",
   },
   container: {
-    width: '100%',
+    width: "100%",
     maxWidth: MaxContentWidth,
     padding: Spacing.four,
     gap: Spacing.four,
@@ -146,9 +210,9 @@ const styles = StyleSheet.create({
     gap: Spacing.two,
   },
   dayHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
   },
   dayBadge: {
     paddingHorizontal: Spacing.three,
@@ -156,17 +220,17 @@ const styles = StyleSheet.create({
     borderRadius: Spacing.five,
   },
   dayBadgeText: {
-    color: '#ffffff',
+    color: "#ffffff",
   },
   classRow: {
     borderRadius: Spacing.three,
     borderLeftWidth: 4,
     padding: Spacing.three,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
     gap: Spacing.two,
-    shadowColor: '#000',
+    shadowColor: "#000",
     shadowOpacity: 0.06,
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 2 },
@@ -177,7 +241,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   codeBadge: {
-    alignSelf: 'flex-start',
+    alignSelf: "flex-start",
     paddingHorizontal: Spacing.two,
     paddingVertical: Spacing.half,
     borderRadius: Spacing.two,
@@ -187,7 +251,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.two,
     paddingVertical: Spacing.two,
     borderRadius: Spacing.two,
-    alignItems: 'center',
+    alignItems: "center",
     gap: Spacing.half,
+  },
+  qrBtn: {
+    marginTop: Spacing.one,
+    paddingHorizontal: Spacing.two,
+    paddingVertical: Spacing.one,
+    alignSelf: "flex-start",
   },
 });

@@ -2,12 +2,12 @@
 // Nothing here talks to storage or the UI — it's just TypeScript types
 // so every file agrees on what a "Course" or "Account" looks like.
 
-export type Role = 'student' | 'lecturer';
+export type Role = "student" | "lecturer";
 
 // University levels start at 200 (not 100) per how the school numbers them.
-export type Level = '200' | '300' | '400';
+export type Level = "200" | "300" | "400";
 
-export const LEVELS: Level[] = ['200', '300', '400'];
+export const LEVELS: Level[] = ["200", "300", "400"];
 
 export type Department = {
   id: string;
@@ -24,7 +24,13 @@ export type Course = {
 };
 
 // Some programs have Saturday classes, per the real timetables.
-export type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday';
+export type DayOfWeek =
+  | "Monday"
+  | "Tuesday"
+  | "Wednesday"
+  | "Thursday"
+  | "Friday"
+  | "Saturday";
 
 // One row in the timetable: "this course happens on this day, at this time, in this room".
 export type TimetableEntry = {
@@ -53,14 +59,14 @@ export type BaseAccount = {
 // A student account adds their matric/student ID (the thing encoded in their QR code)
 // and their level, on top of everything in BaseAccount.
 export type StudentAccount = BaseAccount & {
-  role: 'student';
+  role: "student";
   studentId: string;
   level: Level;
 };
 
 // A lecturer account adds a staff ID instead of a student ID/level.
 export type LecturerAccount = BaseAccount & {
-  role: 'lecturer';
+  role: "lecturer";
   staffId: string;
 };
 
@@ -87,13 +93,17 @@ export type AttendanceSession = {
 // (the "no phone" case) — still valid, just recorded differently.
 // 'lecturer-override' = nobody scanned anything; a lecturer manually
 // changed this record afterward (e.g. a justified absence).
-export type VerificationMethod = 'self' | 'proxy-device' | 'lecturer-override';
+export type VerificationMethod =
+  | "self"
+  | "proxy-device"
+  | "lecturer-override"
+  | "ussd";
 
 // 'present' = the student actually scanned in (or was manually excused by
 // the lecturer). 'absent' = the session's 30-minute window closed and this
 // student (who belongs to the course's department + level) never scanned —
 // auto-recorded, not scanned by anyone.
-export type AttendanceStatus = 'present' | 'absent';
+export type AttendanceStatus = "present" | "absent";
 
 // One row per student for a given session — either they checked in, they
 // were auto-marked absent when the session closed, or a lecturer manually

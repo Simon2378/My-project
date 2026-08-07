@@ -7,13 +7,19 @@
 // wherever this component is used — department/level/course pickers, etc.
 // `<T extends string>` just means it can be reused for any string union.
 
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useState } from "react";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
 
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Spacing } from '@/constants/theme';
-import { useTheme } from '@/hooks/use-theme';
+import { ThemedText } from "@/components/themed-text";
+import { ThemedView } from "@/components/themed-view";
+import { Spacing } from "@/constants/theme";
+import { useTheme } from "@/hooks/use-theme";
 
 export type SelectOption<T extends string> = {
   label: string;
@@ -32,7 +38,7 @@ export function SelectField<T extends string>({
   label,
   value,
   options,
-  placeholder = 'Select…',
+  placeholder = "Select…",
   onChange,
 }: SelectFieldProps<T>) {
   const theme = useTheme();
@@ -45,21 +51,37 @@ export function SelectField<T extends string>({
       {/* Tapping this button opens the panel right below it */}
       <Pressable
         onPress={() => setOpen((current) => !current)}
-        style={[styles.trigger, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
-        <ThemedText themeColor={selected ? 'text' : 'textSecondary'}>
+        style={[
+          styles.trigger,
+          {
+            backgroundColor: theme.backgroundElement,
+            borderColor: theme.border,
+          },
+        ]}
+      >
+        <ThemedText themeColor={selected ? "text" : "textSecondary"}>
           {selected?.label ?? placeholder}
         </ThemedText>
       </Pressable>
 
       {open && (
         <>
-          {/* Covers the whole screen (fixed, not just this field) so tapping
-              anywhere outside the panel closes it. */}
+          {/* Covers the whole screen so tapping anywhere outside closes the panel. */}
           <Pressable style={styles.backdrop} onPress={() => setOpen(false)} />
-          <ThemedView type="background" style={[styles.panel, { borderColor: theme.border }]}>
-            <ScrollView style={styles.panelScroll} keyboardShouldPersistTaps="handled">
+          <ThemedView
+            type="background"
+            style={[styles.panel, { borderColor: theme.border }]}
+          >
+            <ScrollView
+              style={styles.panelScroll}
+              keyboardShouldPersistTaps="handled"
+            >
               {options.length === 0 ? (
-                <ThemedText type="small" themeColor="textSecondary" style={styles.emptyText}>
+                <ThemedText
+                  type="small"
+                  themeColor="textSecondary"
+                  style={styles.emptyText}
+                >
                   No options available.
                 </ThemedText>
               ) : (
@@ -70,8 +92,18 @@ export function SelectField<T extends string>({
                       onChange(item.value);
                       setOpen(false);
                     }}
-                    style={[styles.option, item.value === value && { backgroundColor: theme.backgroundSelected }]}>
-                    <ThemedText type={item.value === value ? 'smallBold' : 'default'}>{item.label}</ThemedText>
+                    style={[
+                      styles.option,
+                      item.value === value && {
+                        backgroundColor: theme.backgroundSelected,
+                      },
+                    ]}
+                  >
+                    <ThemedText
+                      type={item.value === value ? "smallBold" : "default"}
+                    >
+                      {item.label}
+                    </ThemedText>
                   </Pressable>
                 ))
               )}
@@ -86,7 +118,7 @@ export function SelectField<T extends string>({
 const styles = StyleSheet.create({
   container: {
     gap: Spacing.one,
-    position: 'relative',
+    position: "relative",
     zIndex: 1,
   },
   containerOpen: {
@@ -99,7 +131,7 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.two,
   },
   backdrop: {
-    position: 'fixed',
+    position: Platform.OS === "web" ? "fixed" : "absolute",
     top: 0,
     left: 0,
     right: 0,
@@ -107,19 +139,20 @@ const styles = StyleSheet.create({
     zIndex: 40,
   },
   panel: {
-    position: 'absolute',
-    top: '100%',
+    position: "absolute",
+    top: "100%",
     left: 0,
     right: 0,
     marginTop: Spacing.one,
     borderRadius: Spacing.three,
     borderWidth: 1,
     zIndex: 50,
-    shadowColor: '#000',
+    shadowColor: "#000",
     shadowOpacity: 0.15,
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 6,
+    maxHeight: 260,
   },
   panelScroll: {
     maxHeight: 260,

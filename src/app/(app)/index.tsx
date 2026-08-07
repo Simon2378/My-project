@@ -2,26 +2,31 @@
 // a quick-action card (different wording for lecturer vs student), and a
 // list of today's classes pulled from the timetable.
 
-import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { router } from "expo-router";
+import { useEffect, useState } from "react";
+import { ScrollView, StyleSheet } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
-import { PrimaryButton } from '@/components/primary-button';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { MaxContentWidth, Spacing } from '@/constants/theme';
-import { useAuth } from '@/context/auth-context';
-import { findCourse } from '@/data/courses-repository';
-import { findDepartment } from '@/data/departments-repository';
-import { listTimetableForDepartment } from '@/data/timetable-repository';
-import { Course, DayOfWeek, TimetableEntry } from '@/types/models';
+import { CourseQrModal } from "@/components/course-qr-modal";
+import { PrimaryButton } from "@/components/primary-button";
+import { ThemedText } from "@/components/themed-text";
+import { ThemedView } from "@/components/themed-view";
+import { MaxContentWidth, Spacing } from "@/constants/theme";
+import { useAuth } from "@/context/auth-context";
+import { findCourse } from "@/data/courses-repository";
+import { findDepartment } from "@/data/departments-repository";
+import { listTimetableForDepartment } from "@/data/timetable-repository";
+import { Course, DayOfWeek, TimetableEntry } from "@/types/models";
 
-const DAY_NAMES: DayOfWeek[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const DAY_NAMES: DayOfWeek[] = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
 
-// JavaScript's Date.getDay() returns 0=Sunday..6=Saturday. Our timetable
-// covers Monday-Saturday, so shift by 1 (Mon=1 -> index 0) and return null
-// only on Sunday (jsDay=0, "0-1"=-1 is out of range -> undefined -> null).
 function todayName(): DayOfWeek | null {
   const jsDay = new Date().getDay();
   return DAY_NAMES[jsDay - 1] ?? null;
@@ -29,8 +34,11 @@ function todayName(): DayOfWeek | null {
 
 export default function HomeScreen() {
   const { user } = useAuth();
-  const [departmentName, setDepartmentName] = useState('');
-  const [todaysEntries, setTodaysEntries] = useState<(TimetableEntry & { course?: Course })[]>([]);
+  const [departmentName, setDepartmentName] = useState("");
+  const [selectedCourseForQr, setSelectedCourseForQr] = useState<Course | null>(null);
+  const [todaysEntries, setTodaysEntries] = useState<
+    (TimetableEntry & { course?: Course })[]
+  >([]);
 
   // Whenever the logged-in user changes (really just once, on first login),
   // look up their department name and figure out which timetable rows are
@@ -38,51 +46,65 @@ export default function HomeScreen() {
   useEffect(() => {
     if (!user) return;
     (async () => {
-      const department = await findDepartment(user.departmentId);
-      setDepartmentName(department?.name ?? '');
+      try {
+        const department = await findDepartment(user.departmentId);
+        setDepartmentName(department?.name ?? "");
 
-      // Lecturers see their whole department's timetable; students only see their own level.
-      const level = user.role === 'student' ? user.level : undefined;
-      const entries = await listTimetableForDepartment(user.departmentId, level);
-      const today = todayName();
-      const entriesToday = entries.filter((entry) => entry.day === today);
-      const withCourses = await Promise.all(
-        entriesToday.map(async (entry) => ({ ...entry, course: await findCourse(entry.courseId) })),
-      );
-      setTodaysEntries(withCourses.sort((a, b) => a.startTime.localeCompare(b.startTime)));
+        // Lecturers see their whole department's timetable; students only see their own level.
+        const level = user.role === "student" ? user.level : undefined;
+        const entries = await listTimetableForDepartment(
+          user.departmentId,
+          level,
+        );
+        const today = todayName();
+        const entriesToday = entries.filter((entry) => entry.day === today);
+        const withCourses = await Promise.all(
+          entriesToday.map(async (entry) => ({
+            ...entry,
+            course: await findCourse(entry.courseId),
+          })),
+        );
+        setTodaysEntries(
+          withCourses.sort((a, b) => a.startTime.localeCompare(b.startTime)),
+        );
+      } catch (err) {
+        console.warn("Failed to load home timetable:", err);
+        setDepartmentName("");
+        setTodaysEntries([]);
+      }
     })();
   }, [user]);
 
   if (!user) return null; // guard for the brief moment before auth finishes loading
 
-  const isLecturer = user.role === 'lecturer';
+  const isLecturer = user.role === "lecturer";
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top']}>
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <ThemedView style={styles.container}>
           <ThemedText type="title" style={styles.title}>
-            Hi, {user.fullName.split(' ')[0]}
+            Hi, {user.fullName.split(" ")[0]}
           </ThemedText>
           <ThemedText themeColor="textSecondary">
             {departmentName}
-            {user.role === 'student' ? ` · ${user.level} Level` : ' · Lecturer'}
+            {user.role === "student" ? ` · ${user.level} Level` : " · Lecturer"}
           </ThemedText>
 
           <ThemedView type="backgroundElement" style={styles.ctaCard}>
             <ThemedText type="smallBold">
-              {isLecturer ? 'Ready to take attendance?' : 'Marking attendance?'}
+              {isLecturer ? "Ready to take attendance?" : "Marking attendance?"}
             </ThemedText>
             <ThemedText type="small" themeColor="textSecondary">
               {isLecturer
-                ? 'Start a session and display the QR code for your class to scan.'
-                : 'Scan the course QR code shown by your lecturer, then confirm with your ID QR.'}
+                ? "Start a session and display the QR code for your class to scan."
+                : "Scan the course QR code shown by your lecturer, then confirm with your ID QR."}
             </ThemedText>
             {/* Jumps to the same "scan" tab you'd get by tapping it in the tab bar — it shows the
                 student scan flow or the lecturer session screen depending on `user.role` */}
             <PrimaryButton
-              label={isLecturer ? 'Start Session' : 'Scan Attendance'}
-              onPress={() => router.push('/scan')}
+              label={isLecturer ? "Start Session" : "Scan Attendance"}
+              onPress={() => router.push("/scan")}
               style={styles.ctaButton}
             />
           </ThemedView>
@@ -92,10 +114,16 @@ export default function HomeScreen() {
           </ThemedText>
 
           {todaysEntries.length === 0 ? (
-            <ThemedText themeColor="textSecondary">No classes scheduled today.</ThemedText>
+            <ThemedText themeColor="textSecondary">
+              No classes scheduled today.
+            </ThemedText>
           ) : (
             todaysEntries.map((entry) => (
-              <ThemedView key={entry.id} type="backgroundElement" style={styles.classRow}>
+              <ThemedView
+                key={entry.id}
+                type="backgroundElement"
+                style={styles.classRow}
+              >
                 <ThemedView style={styles.classInfo}>
                   <ThemedText type="smallBold">{entry.course?.code}</ThemedText>
                   <ThemedText type="small" themeColor="textSecondary">
@@ -106,6 +134,13 @@ export default function HomeScreen() {
                       {entry.lecturer}
                     </ThemedText>
                   ) : null}
+                  {entry.course && (
+                    <PrimaryButton
+                      label="View Course QR"
+                      onPress={() => setSelectedCourseForQr(entry.course ?? null)}
+                      style={styles.qrBtn}
+                    />
+                  )}
                 </ThemedView>
                 <ThemedView style={styles.classTime}>
                   <ThemedText type="small">
@@ -120,6 +155,12 @@ export default function HomeScreen() {
           )}
         </ThemedView>
       </ScrollView>
+
+      <CourseQrModal
+        course={selectedCourseForQr}
+        visible={!!selectedCourseForQr}
+        onClose={() => setSelectedCourseForQr(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -130,10 +171,10 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    alignItems: 'center',
+    alignItems: "center",
   },
   container: {
-    width: '100%',
+    width: "100%",
     maxWidth: MaxContentWidth,
     padding: Spacing.four,
     gap: Spacing.three,
@@ -150,7 +191,7 @@ const styles = StyleSheet.create({
   },
   ctaButton: {
     marginTop: Spacing.one,
-    alignSelf: 'flex-start',
+    alignSelf: "flex-start",
     paddingHorizontal: Spacing.four,
   },
   sectionTitle: {
@@ -161,15 +202,21 @@ const styles = StyleSheet.create({
   classRow: {
     borderRadius: Spacing.three,
     padding: Spacing.three,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
   },
   classInfo: {
     gap: Spacing.half,
   },
   classTime: {
-    alignItems: 'flex-end',
+    alignItems: "flex-end",
     gap: Spacing.half,
+  },
+  qrBtn: {
+    marginTop: Spacing.one,
+    paddingHorizontal: Spacing.two,
+    paddingVertical: Spacing.one,
+    alignSelf: "flex-start",
   },
 });

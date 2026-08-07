@@ -4,17 +4,17 @@
 // or department. Read-only — this is a directory, not a roster you edit;
 // attendance corrections still only happen on the Session tab.
 
-import { useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useEffect, useMemo, useState } from "react";
+import { ScrollView, StyleSheet, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
-import { FormField } from '@/components/form-field';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { MaxContentWidth, Spacing } from '@/constants/theme';
-import { listDepartments } from '@/data/departments-repository';
-import { listAllStudents } from '@/data/users-repository';
-import { Department, StudentAccount } from '@/types/models';
+import { FormField } from "@/components/form-field";
+import { ThemedText } from "@/components/themed-text";
+import { ThemedView } from "@/components/themed-view";
+import { MaxContentWidth, Spacing } from "@/constants/theme";
+import { listDepartments } from "@/data/departments-repository";
+import { listAllStudents } from "@/data/users-repository";
+import { Department, StudentAccount } from "@/types/models";
 
 type DepartmentGroup = {
   departmentId: string;
@@ -25,15 +25,38 @@ type DepartmentGroup = {
 export default function StudentDirectoryScreen() {
   const [students, setStudents] = useState<StudentAccount[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState("");
 
   useEffect(() => {
-    listAllStudents().then(setStudents);
-    listDepartments().then(setDepartments);
+    let isMounted = true;
+    (async () => {
+      try {
+        const [allStudents, deps] = await Promise.all([
+          listAllStudents(),
+          listDepartments(),
+        ]);
+        if (isMounted) {
+          setStudents(allStudents);
+          setDepartments(deps);
+        }
+      } catch (err) {
+        console.warn("Failed to load students or departments:", err);
+        if (isMounted) {
+          setStudents([]);
+          setDepartments([]);
+        }
+      }
+    })();
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   function departmentName(departmentId: string): string {
-    return departments.find((department) => department.id === departmentId)?.name ?? 'Unknown Department';
+    return (
+      departments.find((department) => department.id === departmentId)?.name ??
+      "Unknown Department"
+    );
   }
 
   // Grouping happens after filtering, so a search only shows departments
@@ -61,7 +84,9 @@ export default function StudentDirectoryScreen() {
         departmentId,
         name: departmentName(departmentId),
         students: [...list].sort(
-          (a, b) => a.level.localeCompare(b.level) || a.fullName.localeCompare(b.fullName),
+          (a, b) =>
+            a.level.localeCompare(b.level) ||
+            a.fullName.localeCompare(b.fullName),
         ),
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -69,14 +94,15 @@ export default function StudentDirectoryScreen() {
   }, [students, departments, query]);
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top']}>
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <ThemedView style={styles.container}>
           <ThemedText type="title" style={styles.title}>
             Students
           </ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
-            {students.length} student{students.length === 1 ? '' : 's'} across every department
+            {students.length} student{students.length === 1 ? "" : "s"} across
+            every department
           </ThemedText>
 
           <FormField
@@ -88,7 +114,9 @@ export default function StudentDirectoryScreen() {
           />
 
           {groups.length === 0 && (
-            <ThemedText themeColor="textSecondary">No students match your search.</ThemedText>
+            <ThemedText themeColor="textSecondary">
+              No students match your search.
+            </ThemedText>
           )}
 
           {groups.map((group) => (
@@ -97,7 +125,11 @@ export default function StudentDirectoryScreen() {
                 {group.name}
               </ThemedText>
               {group.students.map((student) => (
-                <ThemedView key={student.id} type="backgroundElement" style={styles.studentRow}>
+                <ThemedView
+                  key={student.id}
+                  type="backgroundElement"
+                  style={styles.studentRow}
+                >
                   <View style={styles.studentInfo}>
                     <ThemedText type="smallBold">{student.fullName}</ThemedText>
                     <ThemedText type="small" themeColor="textSecondary">
@@ -123,10 +155,10 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    alignItems: 'center',
+    alignItems: "center",
   },
   container: {
-    width: '100%',
+    width: "100%",
     maxWidth: MaxContentWidth,
     padding: Spacing.four,
     gap: Spacing.three,
@@ -145,9 +177,9 @@ const styles = StyleSheet.create({
   studentRow: {
     borderRadius: Spacing.three,
     padding: Spacing.three,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
     gap: Spacing.two,
   },
   studentInfo: {
