@@ -11,7 +11,7 @@ import { CourseQrModal } from "@/components/course-qr-modal";
 import { PrimaryButton } from "@/components/primary-button";
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
-import { MaxContentWidth, Spacing } from "@/constants/theme";
+import { MaxContentWidth, Radius, Shadows, Spacing } from "@/constants/theme";
 import { useAuth } from "@/context/auth-context";
 import { findCourse } from "@/data/courses-repository";
 import { findDepartment } from "@/data/departments-repository";
@@ -184,10 +184,11 @@ const styles = StyleSheet.create({
     lineHeight: 38,
   },
   ctaCard: {
-    borderRadius: Spacing.three,
-    padding: Spacing.three,
+    borderRadius: Radius.lg,
+    padding: Spacing.four,
     gap: Spacing.two,
     marginTop: Spacing.two,
+    ...Shadows.card,
   },
   ctaButton: {
     marginTop: Spacing.one,
@@ -200,11 +201,12 @@ const styles = StyleSheet.create({
     marginTop: Spacing.two,
   },
   classRow: {
-    borderRadius: Spacing.three,
+    borderRadius: Radius.md,
     padding: Spacing.three,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    ...Shadows.card,
   },
   classInfo: {
     gap: Spacing.half,

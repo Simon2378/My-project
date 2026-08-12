@@ -10,8 +10,6 @@ function mapCourseRow(row: any): Course {
     title: row.title,
     departmentId: row.department_id ?? row.departmentId,
     level: row.level,
-    lecturerId: row.lecturer_id ?? row.lecturerId,
-    courseQrCode: row.course_qr_code ?? row.courseQrCode,
   };
 }
 
@@ -33,21 +31,54 @@ export async function findCourse(id: string): Promise<Course | undefined> {
 }
 
 // Used on the Home/Timetable/Session screens to narrow courses down to
-// "just this department" (lecturers) or "this department at this level" (students).
-// `level` is optional so lecturers can see every level in their department.
+// the courses relevant to a user. For lecturers, this should return the full
+// set of courses they can manage, including shared/general classes across
+// departments and levels.
+//
+// Runs as two separate parameterized queries (department match, and any
+// course with a lecturer assigned) merged client-side, rather than building
+// a single `.or("department_id.eq.<value>,...")` filter string — PostgREST
+// parses that string as its own mini query language, so interpolating a
+// value into it directly is the filter-string equivalent of concatenating
+// SQL: a value containing a comma or `.` could add or rewrite conditions.
 export async function listCoursesForDepartment(
   departmentId: string,
   level?: Level,
 ): Promise<Course[]> {
-  let query = supabase
+  if (!departmentId) {
+    let query = supabase.from("courses").select("*");
+    if (level) query = query.eq("level", level);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    return (data ?? []).map(mapCourseRow);
+  }
+
+  let departmentQuery = supabase
     .from("courses")
     .select("*")
     .eq("department_id", departmentId);
+  let assignedQuery = supabase
+    .from("courses")
+    .select("*")
+    .not("lecturer_id", "is", null);
+
   if (level) {
-    query = query.eq("level", level);
+    departmentQuery = departmentQuery.eq("level", level);
+    assignedQuery = assignedQuery.eq("level", level);
   }
 
-  const { data, error } = await query;
-  if (error) throw new Error(error.message);
-  return (data ?? []).map(mapCourseRow);
+  const [
+    { data: departmentData, error: departmentError },
+    { data: assignedData, error: assignedError },
+  ] = await Promise.all([departmentQuery, assignedQuery]);
+
+  if (departmentError) throw new Error(departmentError.message);
+  if (assignedError) throw new Error(assignedError.message);
+
+  const byId = new Map<string, ReturnType<typeof mapCourseRow>>();
+  for (const row of [...(departmentData ?? []), ...(assignedData ?? [])]) {
+    const course = mapCourseRow(row);
+    byId.set(course.id, course);
+  }
+  return Array.from(byId.values());
 }

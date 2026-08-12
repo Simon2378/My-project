@@ -9,7 +9,7 @@
 import { ActivityIndicator, Pressable, PressableProps, StyleSheet } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
-import { Spacing } from '@/constants/theme';
+import { Radius, Shadows, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
 export type PrimaryButtonProps = PressableProps & {
@@ -39,6 +39,9 @@ export function PrimaryButton({
       disabled={disabled || loading}
       style={(state) => [
         styles.button,
+        // A filled (primary/danger) button gets a soft lift off the page;
+        // secondary buttons stay flat so they read as the lower-emphasis choice.
+        variant !== 'secondary' && styles.buttonRaised,
         // Pressed feedback is a solid color change to the brand blue,
         // rather than just dimming — disabled still just dims.
         { backgroundColor: state.pressed ? PRESSED_COLOR : backgroundColor, opacity: disabled ? 0.7 : 1 },
@@ -60,12 +63,16 @@ export function PrimaryButton({
 
 const styles = StyleSheet.create({
   button: {
-    borderRadius: Spacing.two,
+    borderRadius: Radius.md,
     paddingVertical: Spacing.three,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  buttonRaised: {
+    ...Shadows.raised,
+  },
   label: {
     fontSize: 16,
+    letterSpacing: 0.1,
   },
 });

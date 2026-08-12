@@ -28,10 +28,14 @@ export type LocationCheckResult =
     };
 
 export async function checkAttendanceLocation(): Promise<LocationCheckResult> {
-  // Temporary development override: set to true while testing from home, then
-  // switch back to false before shipping or using the real attendance flow.
-  const ALLOW_TESTING_WITHOUT_LOCATION = true;
-  if (ALLOW_TESTING_WITHOUT_LOCATION) {
+  // Lets you test the scan flow from home without physically being on
+  // campus — flip SKIP_LOCATION_CHECK_IN_DEV to false to exercise the real
+  // check locally. Also gated on __DEV__ (true only in Expo Go / `expo
+  // start`, always false in a production build), so there's no way for
+  // this to accidentally ship enabled to real students' devices no matter
+  // what SKIP_LOCATION_CHECK_IN_DEV is set to.
+  const SKIP_LOCATION_CHECK_IN_DEV = true;
+  if (__DEV__ && SKIP_LOCATION_CHECK_IN_DEV) {
     return { ok: true, distanceMeters: 0, accuracyMeters: 0 };
   }
 

@@ -119,7 +119,12 @@ export default function LecturerSessionScreen() {
     (async () => {
       try {
         const cs = await listCoursesForDepartment(user.departmentId);
-        if (isMounted) setCourses(cs);
+        if (isMounted) {
+          setCourses(cs);
+          if (!courseId && cs.length > 0) {
+            setCourseId(cs[0].id);
+          }
+        }
       } catch (err) {
         console.warn("Failed to load courses:", err);
       }
@@ -127,7 +132,7 @@ export default function LecturerSessionScreen() {
     return () => {
       isMounted = false;
     };
-  }, [user]);
+  }, [user, courseId]);
 
   // Resolve the department name for whichever course is currently picked,
   // so the card can show it alongside the course code.
@@ -210,6 +215,30 @@ export default function LecturerSessionScreen() {
     }
   }
 
+  async function finalizeSession(sessionToFinalize: AttendanceSession) {
+    if (!selectedCourse || !user || user.role !== "lecturer") return;
+    if (finalizedSessionIdRef.current === sessionToFinalize.id) return;
+    finalizedSessionIdRef.current = sessionToFinalize.id;
+
+    try {
+      await markAbsentForSession(
+        sessionToFinalize,
+        selectedCourse.departmentId,
+        selectedCourse.level,
+      );
+      await closeSession(sessionToFinalize.id);
+      setSession((current) =>
+        current && current.id === sessionToFinalize.id
+          ? { ...current, closedAt: Date.now() }
+          : current,
+      );
+      await refreshEntries();
+    } catch (err) {
+      console.warn("Failed to auto-finalize session:", err);
+      finalizedSessionIdRef.current = null;
+    }
+  }
+
   // Poll for attendance records every 2.5s while a session is showing.
   useEffect(() => {
     if (!session) {
@@ -233,28 +262,12 @@ export default function LecturerSessionScreen() {
   // Auto-finalize the moment the 30-minute window runs out: mark every
   // no-show as absent, then close the session so late scans get rejected.
   useEffect(() => {
-    if (!session || !selectedCourse || session.closedAt) return;
-    if (remainingMs > 0) return;
-    if (finalizedSessionIdRef.current === session.id) return;
-    finalizedSessionIdRef.current = session.id;
+    if (!session || !selectedCourse) return;
+    if (session.closedAt) return;
 
-    (async () => {
-      try {
-        await markAbsentForSession(
-          session,
-          selectedCourse.departmentId,
-          selectedCourse.level,
-        );
-        await closeSession(session.id);
-        setSession((current) =>
-          current && current.id === session.id
-            ? { ...current, closedAt: Date.now() }
-            : current,
-        );
-      } catch (err) {
-        console.warn("Failed to auto-finalize session:", err);
-      }
-    })();
+    if (remainingMs <= 0 || session.expiresAt <= Date.now()) {
+      void finalizeSession(session);
+    }
   }, [session, remainingMs, selectedCourse]);
 
   if (!user || user.role !== "lecturer") return null;

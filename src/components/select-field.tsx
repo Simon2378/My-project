@@ -18,7 +18,7 @@ import {
 
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
-import { Spacing } from "@/constants/theme";
+import { Radius, Shadows, Spacing } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
 
 export type SelectOption<T extends string> = {
@@ -125,10 +125,10 @@ const styles = StyleSheet.create({
     zIndex: 50,
   },
   trigger: {
-    borderRadius: Spacing.two,
+    borderRadius: Radius.md,
     borderWidth: 1,
     paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.two,
+    paddingVertical: Spacing.two + Spacing.half,
   },
   backdrop: {
     position: Platform.OS === "web" ? "fixed" : "absolute",
@@ -144,14 +144,13 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     marginTop: Spacing.one,
-    borderRadius: Spacing.three,
+    borderRadius: Radius.md,
     borderWidth: 1,
     zIndex: 50,
-    shadowColor: "#000",
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
+    // A floating overlay needs more lift than an in-page card to read as
+    // "above" the content behind it, so this stays a bit stronger than
+    // Shadows.card.
+    ...Shadows.raised,
     maxHeight: 260,
   },
   panelScroll: {
@@ -160,7 +159,7 @@ const styles = StyleSheet.create({
   option: {
     paddingVertical: Spacing.three,
     paddingHorizontal: Spacing.two,
-    borderRadius: Spacing.two,
+    borderRadius: Radius.sm,
   },
   emptyText: {
     paddingVertical: Spacing.three,

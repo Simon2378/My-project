@@ -31,30 +31,36 @@ export function ThemedText({ style, type = 'default', themeColor, ...rest }: The
 }
 
 const styles = StyleSheet.create({
+  // Regular weight for everyday reading text — a uniform medium/bold mix
+  // everywhere flattens the hierarchy, so body copy stays light and only
+  // the types meant to draw the eye (smallBold, title, subtitle) carry
+  // extra weight.
   small: {
     fontSize: 14,
     lineHeight: 20,
-    fontWeight: 500,
+    fontWeight: 400,
   },
   smallBold: {
     fontSize: 14,
     lineHeight: 20,
-    fontWeight: 700,
+    fontWeight: 600,
   },
   default: {
     fontSize: 16,
     lineHeight: 24,
-    fontWeight: 500,
+    fontWeight: 400,
   },
   title: {
     fontSize: 48,
-    fontWeight: 600,
+    fontWeight: 700,
     lineHeight: 52,
+    letterSpacing: -0.5,
   },
   subtitle: {
     fontSize: 32,
     lineHeight: 44,
-    fontWeight: 600,
+    fontWeight: 700,
+    letterSpacing: -0.3,
   },
   link: {
     lineHeight: 30,
@@ -64,6 +70,7 @@ const styles = StyleSheet.create({
     lineHeight: 30,
     fontSize: 14,
     color: '#3c87f7',
+    fontWeight: 600,
   },
   code: {
     fontFamily: Fonts.mono,

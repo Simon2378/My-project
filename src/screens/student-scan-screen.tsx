@@ -30,6 +30,9 @@ import { MaxContentWidth, Spacing } from "@/constants/theme";
 import { useAuth } from "@/context/auth-context";
 import {
   decodeQrPayload,
+  findRecordForStudentAccount,
+  getLatestSessionForCourse,
+  getLatestSessionForDepartment,
   listRecordsForSession,
   recordAttendance,
   validateCourseScan,
@@ -100,6 +103,23 @@ export default function StudentScanScreen() {
       isMounted = false;
     };
   }, [user]);
+
+  useEffect(() => {
+    if (step.kind !== "scan-student" || !step.session) return;
+    let cancelled = false;
+    const interval = setInterval(async () => {
+      try {
+        await refreshRosterForSession(step.session, step.course);
+      } catch {
+        // ignore poll errors and keep the existing roster visible
+      }
+      if (cancelled) return;
+    }, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [step]);
 
   async function refreshRosterForSession(
     session: AttendanceSession,
@@ -197,6 +217,42 @@ export default function StudentScanScreen() {
     }
   }
 
+  // Explains *why* there's no active session instead of a generic message:
+  // if the most recent session for this course/department already closed,
+  // tell the student their own status for it (most usefully, that they were
+  // auto-marked absent) rather than leaving them guessing.
+  async function describeNoActiveSession(
+    payload: { kind: "course"; courseId: string } | { kind: "department"; departmentId: string },
+  ): Promise<string> {
+    try {
+      const latestSession =
+        payload.kind === "course"
+          ? await getLatestSessionForCourse(payload.courseId)
+          : await getLatestSessionForDepartment(payload.departmentId);
+
+      const hasEnded =
+        latestSession &&
+        (latestSession.closedAt || latestSession.expiresAt <= Date.now());
+
+      if (latestSession && hasEnded) {
+        const record = await findRecordForStudentAccount(
+          latestSession.id,
+          currentUser.id,
+        );
+        if (record?.status === "absent") {
+          return "The attendance window for that class has closed. You were marked ABSENT because you didn't check in on time.";
+        }
+        if (record?.status === "present") {
+          return "The attendance window for that class has already closed, but you're marked present for it — no action needed.";
+        }
+        return "The attendance window for that class has already closed.";
+      }
+    } catch (err) {
+      console.warn("Failed to look up latest session status:", err);
+    }
+    return "No attendance session is open for this course or department right now. Ask your lecturer to start one.";
+  }
+
   // Called with whatever text the camera scanned in step 1. The course QR
   // is fixed and always the same, so this just checks whether a lecturer
   // currently has a session open for it.
@@ -208,7 +264,7 @@ export default function StudentScanScreen() {
     ) {
       setStep({
         kind: "error",
-        message: "That QR code is not a valid attendance code.",
+        message: `The scanned code was not recognized as an attendance QR. Raw value: ${data}`,
       });
       return;
     }
@@ -221,8 +277,7 @@ export default function StudentScanScreen() {
     if (!result.ok) {
       setStep({
         kind: "error",
-        message:
-          "No attendance session is open for this course or department right now. Ask your lecturer to start one.",
+        message: await describeNoActiveSession(payload),
       });
       return;
     }
@@ -230,6 +285,7 @@ export default function StudentScanScreen() {
     const course = await findCourse(result.session.courseId);
     await refreshRosterForSession(result.session, course);
     await handleCreateUssdCode(result.session, course);
+    setScanKey((key) => key + 1);
     setStep({ kind: "scan-student", session: result.session, course });
   }
 
@@ -243,7 +299,7 @@ export default function StudentScanScreen() {
     if (!payload || payload.kind !== "student-id") {
       setStep({
         kind: "error",
-        message: "That QR code is not a student ID code.",
+        message: `The scanned code was not recognized as a student ID QR. Raw value: ${data}`,
       });
       return;
     }
@@ -329,7 +385,11 @@ export default function StudentScanScreen() {
                 subtitle="See who is present or still pending for the active session."
                 rows={rosterRows}
               />
-              <QrScanner key={scanKey} onScanned={handleCourseScan} />
+              <QrScanner
+                key={scanKey}
+                resetKey={scanKey}
+                onScanned={handleCourseScan}
+              />
             </>
           )}
 
@@ -373,6 +433,7 @@ export default function StudentScanScreen() {
               )}
               <QrScanner
                 key={scanKey}
+                resetKey={scanKey}
                 onScanned={(data) =>
                   handleStudentScan(data, step.session, step.course)
                 }

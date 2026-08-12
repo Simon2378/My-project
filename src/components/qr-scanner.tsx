@@ -3,26 +3,30 @@
 // (once for the course QR, once for the student ID QR) — each usage gets
 // its own QrScanner instance so they don't interfere with each other.
 
-import { CameraView, useCameraPermissions } from 'expo-camera';
-import { useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { CameraView, useCameraPermissions } from "expo-camera";
+import { useEffect, useState } from "react";
+import { StyleSheet, View } from "react-native";
 
-import { PrimaryButton } from '@/components/primary-button';
-import { ThemedText } from '@/components/themed-text';
-import { Spacing } from '@/constants/theme';
+import { PrimaryButton } from "@/components/primary-button";
+import { ThemedText } from "@/components/themed-text";
+import { Spacing } from "@/constants/theme";
 
 export type QrScannerProps = {
   onScanned: (data: string) => void;
+  resetKey?: number;
 };
 
-export function QrScanner({ onScanned }: QrScannerProps) {
+export function QrScanner({ onScanned, resetKey }: QrScannerProps) {
   const [permission, requestPermission] = useCameraPermissions();
   // Without this, the camera keeps firing onBarcodeScanned many times per
   // second while the QR code is in frame, calling onScanned repeatedly for
   // the same code. `locked` makes sure we only report the first successful
-  // scan; the parent screen resets it by giving this component a new `key`
-  // (see the `scanKey` state in student-scan-screen.tsx).
+  // scan; the parent screen resets it by changing the `resetKey` prop.
   const [locked, setLocked] = useState(false);
+
+  useEffect(() => {
+    setLocked(false);
+  }, [resetKey]);
 
   if (!permission) return null; // still figuring out whether we have camera permission
 
@@ -32,7 +36,10 @@ export function QrScanner({ onScanned }: QrScannerProps) {
         <ThemedText themeColor="textSecondary" style={styles.permissionText}>
           Camera access is needed to scan QR codes.
         </ThemedText>
-        <PrimaryButton label="Grant Camera Access" onPress={requestPermission} />
+        <PrimaryButton
+          label="Grant Camera Access"
+          onPress={requestPermission}
+        />
       </View>
     );
   }
@@ -42,7 +49,7 @@ export function QrScanner({ onScanned }: QrScannerProps) {
       <CameraView
         style={styles.camera}
         facing="back"
-        barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+        barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
         onBarcodeScanned={(result) => {
           if (locked) return;
           setLocked(true);
@@ -50,25 +57,28 @@ export function QrScanner({ onScanned }: QrScannerProps) {
         }}
       />
       {/* Just a decorative white square overlay showing where to line up the QR code — purely visual, doesn't affect scanning */}
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.frame]} />
+      <View
+        pointerEvents="none"
+        style={[StyleSheet.absoluteFill, styles.frame]}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   permissionContainer: {
-    alignItems: 'center',
+    alignItems: "center",
     gap: Spacing.three,
     padding: Spacing.four,
   },
   permissionText: {
-    textAlign: 'center',
+    textAlign: "center",
   },
   cameraContainer: {
-    width: '100%',
+    width: "100%",
     aspectRatio: 3 / 4,
     borderRadius: Spacing.three,
-    overflow: 'hidden',
+    overflow: "hidden",
     maxWidth: 420,
   },
   camera: {
@@ -77,7 +87,7 @@ const styles = StyleSheet.create({
   frame: {
     margin: Spacing.six,
     borderWidth: 3,
-    borderColor: 'rgba(255,255,255,0.8)',
+    borderColor: "rgba(255,255,255,0.8)",
     borderRadius: Spacing.three,
   },
 });

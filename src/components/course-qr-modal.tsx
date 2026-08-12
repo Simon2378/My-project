@@ -5,6 +5,7 @@ import { QrCode } from "@/components/qr-code";
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
 import { Spacing } from "@/constants/theme";
+import { encodeQrPayload } from "@/data/attendance-repository";
 import { Course } from "@/types/models";
 
 type CourseQrModalProps = {
@@ -16,7 +17,11 @@ type CourseQrModalProps = {
 export function CourseQrModal({ course, visible, onClose }: CourseQrModalProps) {
   if (!course) return null;
 
-  const qrValue = course.courseQrCode || `COURSE:${course.id}`;
+  // Must match the same encoding decodeQrPayload expects (see
+  // attendance-repository.ts) -- this used to build its own
+  // "COURSE:<id>" string, which decodeQrPayload's case-sensitive check
+  // could never parse, so every QR shown here silently failed to scan.
+  const qrValue = encodeQrPayload({ kind: "course", courseId: course.id });
 
   return (
     <Modal

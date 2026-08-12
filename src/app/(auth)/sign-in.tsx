@@ -12,7 +12,7 @@ import { PrimaryButton } from '@/components/primary-button';
 import { SocialSignInButton } from '@/components/social-sign-in-button';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { MaxContentWidth, Radius, Shadows, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/auth-context';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -44,7 +44,7 @@ export default function SignInScreen() {
       style={styles.flex}
       behavior={Platform.select({ ios: 'padding', default: undefined })}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        <ThemedView style={styles.card}>
+        <ThemedView type={Platform.OS === 'web' ? 'backgroundElement' : undefined} style={styles.card}>
           <ThemedText type="smallBold" themeColor="tint" style={styles.brand}>
             BernyTrack
           </ThemedText>
@@ -125,6 +125,13 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: MaxContentWidth / 2,
     gap: Spacing.three,
+    // The boxed/elevated look only makes sense where there's real space
+    // around it to float in (a browser window) — on a phone it just eats
+    // into the screen and makes the form look small, so native stays
+    // full-bleed like before.
+    ...(Platform.OS === 'web'
+      ? { padding: Spacing.five, borderRadius: Radius.lg, ...Shadows.card }
+      : null),
   },
   brand: {
     fontSize: 18,

@@ -71,6 +71,37 @@ export const Spacing = {
   six: 64,
 } as const;
 
+// Corner radius scale — sm for compact controls (chips, small badges), md
+// for the everyday buttons/inputs/cards, lg for large hero-style surfaces.
+export const Radius = {
+  sm: 8,
+  md: 12,
+  lg: 20,
+} as const;
+
+// Subtle elevation for surfaces that should read as "raised" above the
+// background — cards, the primary CTA button, dropdown panels. Kept faint
+// on purpose: a heavy drop shadow reads as dated, a barely-there one reads
+// as considered. Shadows are effectively invisible against a black dark-mode
+// background, so `elevation` (Android's own depth system, independent of
+// shadow color) is what actually carries the effect there.
+export const Shadows = {
+  card: {
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 3,
+  },
+  raised: {
+    shadowColor: '#000',
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 4,
+  },
+} as const;
+
 export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
 export const MaxContentWidth = 800;
 

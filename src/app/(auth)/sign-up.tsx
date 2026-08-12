@@ -24,7 +24,7 @@ import { PrimaryButton } from "@/components/primary-button";
 import { SelectField } from "@/components/select-field";
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
-import { MaxContentWidth, Spacing } from "@/constants/theme";
+import { MaxContentWidth, Radius, Shadows, Spacing } from "@/constants/theme";
 import { useAuth } from "@/context/auth-context";
 import { listDepartments } from "@/data/departments-repository";
 import { generateStudentId } from "@/data/users-repository";
@@ -157,7 +157,7 @@ export default function SignUpScreen() {
       behavior={Platform.select({ ios: "padding", default: undefined })}
     >
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        <ThemedView style={styles.card}>
+        <ThemedView type={Platform.OS === "web" ? "backgroundElement" : undefined} style={styles.card}>
           <ThemedText type="smallBold" themeColor="tint" style={styles.brand}>
             BernyTrack
           </ThemedText>
@@ -383,7 +383,11 @@ const styles = StyleSheet.create({
     width: "100%",
     maxWidth: MaxContentWidth / 2,
     gap: Spacing.three,
-    paddingVertical: Spacing.five,
+    // Boxed/elevated only where there's room to float in (web) — full-bleed
+    // on a phone so the form still reads as filling the whole screen.
+    ...(Platform.OS === "web"
+      ? { padding: Spacing.five, borderRadius: Radius.lg, ...Shadows.card }
+      : null),
   },
   brand: {
     fontSize: 18,

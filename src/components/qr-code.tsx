@@ -11,8 +11,6 @@
 import { forwardRef, useImperativeHandle, useRef } from 'react';
 import QRCode from 'react-native-qrcode-svg';
 
-import { useTheme } from '@/hooks/use-theme';
-
 export type QrCodeProps = {
   value: string;
   size?: number;
@@ -23,7 +21,6 @@ export type QrCodeHandle = {
 };
 
 export const QrCode = forwardRef<QrCodeHandle, QrCodeProps>(function QrCode({ value, size = 220 }, ref) {
-  const theme = useTheme();
   // react-native-qrcode-svg exposes its internal ref (with toDataURL) via
   // this `getRef` callback prop rather than a normal React ref.
   const internalRef = useRef<{ toDataURL: (callback: (dataURL: string) => void) => void } | null>(null);
@@ -36,8 +33,13 @@ export const QrCode = forwardRef<QrCodeHandle, QrCodeProps>(function QrCode({ va
     <QRCode
       value={value}
       size={size}
-      color={theme.text}
-      backgroundColor={theme.background}
+      // Always black-on-white, regardless of app theme. Camera scanners
+      // (and ML Kit/AVFoundation barcode readers in particular) are
+      // unreliable at reading inverted-polarity QR codes — in dark mode
+      // this used to render white modules on a black background, which is
+      // why scans were silently failing to register.
+      color="#000000"
+      backgroundColor="#ffffff"
       ecl="M"
       getRef={(component) => {
         internalRef.current = component;

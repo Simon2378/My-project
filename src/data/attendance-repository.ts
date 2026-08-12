@@ -3,16 +3,16 @@
 // recording who checked in, and auto-marking absentees once time's up.
 
 import {
-  findStudentByStudentId,
-  listStudentsForDepartmentLevel,
+    findStudentByStudentId,
+    listStudentsForDepartmentLevel,
 } from "@/data/users-repository";
 import { supabase } from "@/types/lib/supabase";
 import {
-  AttendanceRecord,
-  AttendanceSession,
-  AttendanceStatus,
-  Level,
-  VerificationMethod,
+    AttendanceRecord,
+    AttendanceSession,
+    AttendanceStatus,
+    Level,
+    VerificationMethod,
 } from "@/types/models";
 
 // How long the attendance window stays open after a lecturer starts a
@@ -37,21 +37,44 @@ export type QrPayload =
   | { kind: "student-id"; studentId: string };
 
 export function encodeQrPayload(payload: QrPayload): string {
-  return JSON.stringify(payload);
+  if (payload.kind === "course") return `course:${payload.courseId}`;
+  if (payload.kind === "department")
+    return `department:${payload.departmentId}`;
+  return `student:${payload.studentId}`;
 }
 
 // Turns raw scanned text back into a QrPayload, or null if it's not a QR
 // code this app generated (e.g. someone scanned a random QR code from the internet).
+// It supports both the older JSON payload format and the newer compact
+// text format so existing QR codes still keep working.
 export function decodeQrPayload(raw: string): QrPayload | null {
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed?.kind === "course" && parsed.courseId) return parsed;
-    if (parsed?.kind === "department" && parsed.departmentId) return parsed;
-    if (parsed?.kind === "student-id" && parsed.studentId) return parsed;
-    return null;
-  } catch {
-    return null;
+  const value = raw.trim();
+
+  if (!value) return null;
+
+  if (value.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed?.kind === "course" && parsed.courseId) return parsed;
+      if (parsed?.kind === "department" && parsed.departmentId) return parsed;
+      if (parsed?.kind === "student-id" && parsed.studentId) return parsed;
+    } catch {
+      // fall through to the compact format parser below
+    }
   }
+
+  const [kind, id] = value.split(":");
+  if (kind === "course" && id) {
+    return { kind: "course", courseId: id };
+  }
+  if (kind === "department" && id) {
+    return { kind: "department", departmentId: id };
+  }
+  if (kind === "student" && id) {
+    return { kind: "student-id", studentId: id };
+  }
+
+  return null;
 }
 
 type AttendanceSessionRow = {
@@ -138,17 +161,48 @@ export async function createSession(
   lecturerId: string,
 ): Promise<AttendanceSession> {
   const expiresAt = new Date(Date.now() + SESSION_LIFETIME_MS).toISOString();
-  const { data, error } = await supabase
-    .from("attendance_sessions")
-    .insert([
-      { course_id: courseId, lecturer_id: lecturerId, expires_at: expiresAt },
-    ])
-    .select("*")
-    .single();
+  const payloadWithQr = {
+    course_id: courseId,
+    lecturer_id: lecturerId,
+    expires_at: expiresAt,
+    session_qr_code: `session:${courseId}:${Date.now()}`,
+  };
+  const legacyPayload = {
+    course_id: courseId,
+    lecturer_id: lecturerId,
+    expires_at: expiresAt,
+  };
 
-  if (error || !data)
-    throw new Error(error?.message ?? "Unable to create session.");
-  return mapSessionRow(data as AttendanceSessionRow);
+  const attempts = [payloadWithQr, legacyPayload] as const;
+  let lastError: Error | null = null;
+
+  for (const payload of attempts) {
+    const { data, error } = await supabase
+      .from("attendance_sessions")
+      .insert([payload])
+      .select("*")
+      .single();
+
+    if (!error && data) {
+      return mapSessionRow(data as AttendanceSessionRow);
+    }
+
+    lastError = new Error(error?.message ?? "Unable to create session.");
+    const message = error?.message?.toLowerCase() ?? "";
+    const isSchemaMismatch =
+      message.includes("session_qr_code") ||
+      message.includes("does not exist") ||
+      message.includes("column") ||
+      error?.code === "42703";
+
+    if (payload === payloadWithQr && isSchemaMismatch) {
+      continue;
+    }
+
+    break;
+  }
+
+  throw lastError ?? new Error("Unable to create session.");
 }
 
 // Called when a lecturer taps "End Session" early (before the 30 minutes are up).
@@ -238,8 +292,67 @@ export async function validateDepartmentScan(
   return { ok: true, session };
 }
 
+// Used when validateCourseScan/validateDepartmentScan come back empty, so
+// the Scan screen can explain *why* instead of a generic "no session open":
+// finds the most recent session for the course regardless of whether it's
+// still open, so the caller can tell whether class never started today, or
+// already ran and closed.
+export async function getLatestSessionForCourse(
+  courseId: string,
+): Promise<AttendanceSession | undefined> {
+  const { data, error } = await supabase
+    .from("attendance_sessions")
+    .select("*")
+    .eq("course_id", courseId)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+  return data && data.length > 0
+    ? mapSessionRow(data[0] as AttendanceSessionRow)
+    : undefined;
+}
+
+export async function getLatestSessionForDepartment(
+  departmentId: string,
+): Promise<AttendanceSession | undefined> {
+  const { data, error } = await supabase
+    .from("attendance_sessions")
+    .select("*, course:course_id(id, department_id)")
+    .order("created_at", { ascending: false });
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+
+  const match = (data ?? [])
+    .map(
+      (row) =>
+        row as AttendanceSessionRow & {
+          course?: { id: string; department_id: string } | null;
+        },
+    )
+    .find((row) => row.course?.department_id === departmentId);
+  return match ? mapSessionRow(match) : undefined;
+}
+
+// Looks up one specific student's own record in a session by their account
+// id (not their scanned studentId) — used to tell a student their own
+// present/absent status for a session that's already closed.
+export async function findRecordForStudentAccount(
+  sessionId: string,
+  studentAccountId: string,
+): Promise<AttendanceRecord | undefined> {
+  const { data, error } = await supabase
+    .from("attendance_records")
+    .select("*, student:student_profile_id(student_id)")
+    .eq("session_id", sessionId)
+    .eq("student_profile_id", studentAccountId)
+    .limit(1);
+  if (error && error.code !== "PGRST116") throw new Error(error.message);
+  if (!data || data.length === 0) return undefined;
+  const row = data[0] as AttendanceRecordRowWithStudent;
+  return mapRecordRow(row, row.student?.student_id ?? "");
+}
+
 // Every session ever held for a course (live, closed, or expired),
-// earliest first — this is what turns into the "Week 1, Week 2, …" rows on
+// earliest first — this is what turns into the "W1, W2, …" columns on
 // the attendance register (see screens/attendance-register-screen.tsx).
 export async function listSessionsForCourse(
   courseId: string,
@@ -357,6 +470,8 @@ export async function markAbsentForSession(
     status: "absent" as const,
     scanned_at: new Date().toISOString(),
   }));
+
+  if (absentInserts.length === 0) return;
 
   const { error } = await supabase
     .from("attendance_records")

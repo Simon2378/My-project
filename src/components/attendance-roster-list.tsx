@@ -22,9 +22,9 @@ type AttendanceRosterListProps = {
 };
 
 function labelForStatus(status: AttendanceRosterStatus): string {
-  if (status === "present") return "Present";
-  if (status === "absent") return "Absent";
-  return "Pending";
+  if (status === "present") return "✓";
+  if (status === "absent") return "✗";
+  return "–";
 }
 
 function colorForStatus(

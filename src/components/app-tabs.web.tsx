@@ -19,7 +19,7 @@ import { Pressable, useColorScheme, View, StyleSheet } from 'react-native';
 import { ThemedText } from './themed-text';
 import { ThemedView } from './themed-view';
 
-import { Colors, Spacing } from '@/constants/theme';
+import { Colors, Radius, Shadows, Spacing } from '@/constants/theme';
 import { useAuth } from '@/context/auth-context';
 
 export default function AppTabs() {
@@ -129,10 +129,11 @@ const styles = StyleSheet.create({
   innerContainer: {
     paddingVertical: Spacing.two,
     paddingHorizontal: Spacing.three,
-    borderRadius: Spacing.three,
+    borderRadius: Radius.lg,
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.four,
+    ...Shadows.card,
   },
   brandText: {
     marginRight: Spacing.two,
@@ -141,7 +142,7 @@ const styles = StyleSheet.create({
     opacity: 0.7,
   },
   tabButtonPressable: {
-    borderRadius: Spacing.two,
+    borderRadius: Radius.sm,
   },
   tabButtonView: {
     flexDirection: 'row',
@@ -149,6 +150,6 @@ const styles = StyleSheet.create({
     gap: Spacing.one,
     paddingVertical: Spacing.one,
     paddingHorizontal: Spacing.two,
-    borderRadius: Spacing.two,
+    borderRadius: Radius.sm,
   },
 });

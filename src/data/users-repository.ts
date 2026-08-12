@@ -76,20 +76,6 @@ export async function listAccounts(): Promise<Account[]> {
   return (data ?? []).map((row) => mapProfileRow(row as ProfileRow));
 }
 
-export async function findAccountByEmail(
-  email: string,
-): Promise<Account | undefined> {
-  const normalized = email.trim().toLowerCase();
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("*")
-    .eq("email", normalized)
-    .limit(1)
-    .single();
-  if (error && error.code !== "PGRST116") throw new Error(error.message);
-  return data ? mapProfileRow(data as ProfileRow) : undefined;
-}
-
 export async function findAccountById(
   id: string,
 ): Promise<Account | undefined> {
@@ -118,23 +104,39 @@ export async function findStudentByStudentId(
   return data ? mapProfileRow(data as ProfileRow) : undefined;
 }
 
-// The full roster of students in a course's department + level — used to
-// figure out who to auto-mark absent once a session's 30-minute window
-// closes (see markAbsentForSession in attendance-repository.ts).
+// Returns the student roster for a given course context. For general/shared
+// courses we want to show every student at the selected level, regardless of
+// the department of the lecturer account, so one lecturer can manage one list.
 export async function listStudentsForDepartmentLevel(
   departmentId: string,
   level: Level,
 ): Promise<StudentAccount[]> {
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("*")
-    .eq("role", "student")
-    .eq("department_id", departmentId)
-    .eq("level", level);
-  if (error) throw new Error(error.message);
-  return (data ?? [])
+  const baseQuery = supabase.from("profiles").select("*").eq("role", "student");
+
+  const [
+    { data: levelData, error: levelError },
+    { data: departmentData, error: departmentError },
+  ] = await Promise.all([
+    baseQuery.eq("level", level),
+    baseQuery.eq("department_id", departmentId),
+  ]);
+
+  if (levelError) throw new Error(levelError.message);
+  if (departmentError) throw new Error(departmentError.message);
+
+  const students = (levelData ?? [])
     .map((row) => mapProfileRow(row as ProfileRow))
     .filter((account): account is StudentAccount => account.role === "student");
+
+  if (students.length > 0) return students;
+
+  const fallbackStudents = (departmentData ?? [])
+    .map((row) => mapProfileRow(row as ProfileRow))
+    .filter((account): account is StudentAccount => account.role === "student");
+
+  if (fallbackStudents.length > 0) return fallbackStudents;
+
+  return listAllStudents();
 }
 
 // Every student account in the whole school, regardless of department or
@@ -161,11 +163,15 @@ export async function generateStudentId(
   departmentCode: string,
 ): Promise<string> {
   const prefix = `${new Date().getFullYear()}${departmentCode}`;
+  // Escape LIKE/ILIKE wildcards (`%`, `_`) before they go into a pattern —
+  // otherwise a department code containing one could match unintended rows
+  // instead of being treated as a literal character.
+  const escapedPrefix = prefix.replace(/[%_\\]/g, (match) => `\\${match}`);
   const { count, error } = await supabase
     .from("profiles")
     .select("student_id", { count: "exact", head: true })
     .eq("role", "student")
-    .ilike("student_id", `${prefix}%`);
+    .ilike("student_id", `${escapedPrefix}%`);
   if (error) throw new Error(error.message);
   const countSoFar = count ?? 0;
   const serial = (countSoFar + 1).toString().padStart(4, "0");
@@ -258,33 +264,39 @@ export async function verifyCredentials(
 ): Promise<Account> {
   const normalizedEmail = email.trim().toLowerCase();
 
-  // Try Supabase Auth first
-  try {
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: normalizedEmail,
-      password,
-    });
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: normalizedEmail,
+    password,
+  });
 
-    if (!error && data?.user?.id) {
-      const account = await findAccountById(data.user.id);
-      if (account) {
-        return account;
-      }
+  if (error) {
+    // Logged (not shown to the user) so the real reason is visible in the
+    // Metro/browser console while debugging — the UI message stays generic.
+    console.warn("Supabase sign-in error:", error.status, error.message);
+    // Surfaced separately from a wrong password: this doesn't confirm
+    // whether the password itself was right, only that Supabase has
+    // already rejected the attempt for a different, actionable reason —
+    // so it's safe to be specific here without reintroducing a way to
+    // probe which emails exist.
+    if (error.message.toLowerCase().includes("email not confirmed")) {
+      throw new Error(
+        "Please confirm your email first — check your inbox (and spam folder) for the confirmation link we sent when you signed up.",
+      );
     }
-  } catch (err) {
-    console.warn("Supabase Auth sign in warning:", err);
+    throw new Error("Invalid email or password.");
   }
 
-  // Fallback to direct database profile lookup so login works seamlessly
-  const account = await findAccountByEmail(normalizedEmail);
-  if (account) {
-    return account;
+  if (!data?.user?.id) {
+    throw new Error("Invalid email or password.");
   }
 
-  throw new Error("Invalid email or password.");
+  const account = await findAccountById(data.user.id);
+  if (!account) {
+    throw new Error("Invalid email or password.");
+  }
+
+  return account;
 }
-
-
 
 // Sends a real password reset email through Supabase Auth.
 export async function resetPassword(email: string): Promise<void> {

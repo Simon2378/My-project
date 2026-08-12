@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS attendance_sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   course_id TEXT NOT NULL REFERENCES courses(id),
   lecturer_id UUID NOT NULL REFERENCES profiles(id),
-  session_qr_code TEXT NOT NULL,
+  session_qr_code TEXT DEFAULT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ NOT NULL,
   closed_at TIMESTAMPTZ
@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS attendance_records (
   course_id TEXT NOT NULL REFERENCES courses(id),
   student_profile_id UUID NOT NULL REFERENCES profiles(id),
   scanned_by_profile_id UUID REFERENCES profiles(id),
-  verification_method TEXT CHECK (verification_method IN ('self', 'proxy-device', 'lecturer-override')),
+  verification_method TEXT CHECK (verification_method IN ('self', 'proxy-device', 'lecturer-override', 'ussd')),
   verification_step_1_course_qr BOOLEAN DEFAULT TRUE,
   verification_step_2_student_qr BOOLEAN DEFAULT TRUE,
   status TEXT NOT NULL CHECK (status IN ('present', 'absent')),
@@ -133,12 +133,14 @@ DROP POLICY IF EXISTS "courses readable by anyone" ON courses;
 DROP POLICY IF EXISTS "timetable readable by anyone" ON timetable_entries;
 DROP POLICY IF EXISTS "profiles readable by any signed-in user" ON profiles;
 DROP POLICY IF EXISTS "profiles readable by anyone" ON profiles;
+DROP POLICY IF EXISTS "profiles readable by the right person" ON profiles;
 DROP POLICY IF EXISTS "users can create their own profile" ON profiles;
 DROP POLICY IF EXISTS "users can update their own profile" ON profiles;
 DROP POLICY IF EXISTS "sessions readable by any signed-in user" ON attendance_sessions;
 DROP POLICY IF EXISTS "lecturers can start their own sessions" ON attendance_sessions;
 DROP POLICY IF EXISTS "lecturers can close their own sessions" ON attendance_sessions;
 DROP POLICY IF EXISTS "records readable by any signed-in user" ON attendance_records;
+DROP POLICY IF EXISTS "records readable by the right person" ON attendance_records;
 DROP POLICY IF EXISTS "a scanning device can record its own scan" ON attendance_records;
 DROP POLICY IF EXISTS "lecturers can record absences" ON attendance_records;
 DROP POLICY IF EXISTS "lecturers can override records" ON attendance_records;
@@ -147,34 +149,151 @@ CREATE POLICY "departments readable by anyone" ON departments FOR SELECT USING (
 CREATE POLICY "courses readable by anyone" ON courses FOR SELECT USING (true);
 CREATE POLICY "timetable readable by anyone" ON timetable_entries FOR SELECT USING (true);
 
--- Allow reading profiles so email lookup & sign-in checks work smoothly
-CREATE POLICY "profiles readable by anyone" ON profiles FOR SELECT USING (true);
+-- Every authenticated user can always read their own row. Lecturers can
+-- browse the full student/lecturer directory (the Students tab, and
+-- resolving any scanned student ID QR). Everyone else is scoped to their
+-- own department + level -- e.g. a student's class roster can resolve
+-- classmates' names/IDs -- rather than every profile in the school (email,
+-- address, staff/student ID) being readable by any signed-in account. Not
+-- reachable by the `anon` role at all anymore -- nothing in the app should
+-- ever look up a profile before the user is genuinely authenticated (see
+-- verifyCredentials in users-repository.ts, which used to have a
+-- password-less email-lookup fallback that relied on this being world
+-- readable -- that fallback has been removed).
+CREATE POLICY "profiles readable by the right person" ON profiles
+  FOR SELECT TO authenticated USING (
+    auth.uid() = id
+    OR EXISTS (SELECT 1 FROM profiles me WHERE me.id = auth.uid() AND me.role = 'lecturer')
+    OR (
+      department_id = (SELECT me.department_id FROM profiles me WHERE me.id = auth.uid())
+      AND level IS NOT DISTINCT FROM (SELECT me.level FROM profiles me WHERE me.id = auth.uid())
+    )
+  );
+
 CREATE POLICY "users can create their own profile" ON profiles
   FOR INSERT TO authenticated WITH CHECK (auth.uid() = id);
-CREATE POLICY "users can update their own profile" ON profiles
-  FOR UPDATE TO authenticated USING (auth.uid() = id);
 
-CREATE POLICY "sessions readable by any signed-in user" ON attendance_sessions FOR SELECT USING (true);
+-- A user can edit their own row (address, photo, etc.), but WITH CHECK pins
+-- role/department_id/level/student_id/staff_id/email to their current
+-- values via a self-lookup subquery -- so this can never be used to
+-- self-promote to lecturer, hop departments/levels, or spoof a different
+-- student/staff ID. Those fields are only ever set at creation
+-- (handle_new_auth_user / seed_user_account).
+CREATE POLICY "users can update their own profile" ON profiles
+  FOR UPDATE TO authenticated
+  USING (auth.uid() = id)
+  WITH CHECK (
+    auth.uid() = id
+    AND role = (SELECT p.role FROM profiles p WHERE p.id = auth.uid())
+    AND department_id = (SELECT p.department_id FROM profiles p WHERE p.id = auth.uid())
+    AND email = (SELECT p.email FROM profiles p WHERE p.id = auth.uid())
+    AND student_id IS NOT DISTINCT FROM (SELECT p.student_id FROM profiles p WHERE p.id = auth.uid())
+    AND level IS NOT DISTINCT FROM (SELECT p.level FROM profiles p WHERE p.id = auth.uid())
+    AND staff_id IS NOT DISTINCT FROM (SELECT p.staff_id FROM profiles p WHERE p.id = auth.uid())
+  );
+
+-- Despite the name, this used to have no `TO authenticated` clause, so it
+-- actually applied to PUBLIC (the `anon` role too) -- session data was
+-- readable with just the app's public API key, no login required. Fixed to
+-- match what the policy name always claimed.
+CREATE POLICY "sessions readable by any signed-in user" ON attendance_sessions
+  FOR SELECT TO authenticated USING (true);
 CREATE POLICY "lecturers can start their own sessions" ON attendance_sessions
   FOR INSERT TO authenticated WITH CHECK (
     auth.uid() = lecturer_id
     AND EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'lecturer')
   );
-CREATE POLICY "lecturers can close their own sessions" ON attendance_sessions
-  FOR UPDATE TO authenticated USING (auth.uid() = lecturer_id);
 
-CREATE POLICY "records readable by any signed-in user" ON attendance_records
-  FOR SELECT TO authenticated USING (true);
+-- A lecturer can update their own session (e.g. close it early), but not
+-- repoint it at a course they don't teach or rewrite when it started --
+-- either would let them hijack another course's attendance window or skew
+-- the late-arrival calculation.
+CREATE POLICY "lecturers can close their own sessions" ON attendance_sessions
+  FOR UPDATE TO authenticated
+  USING (auth.uid() = lecturer_id)
+  WITH CHECK (
+    auth.uid() = lecturer_id
+    AND course_id = (SELECT s.course_id FROM attendance_sessions s WHERE s.id = attendance_sessions.id)
+    AND created_at = (SELECT s.created_at FROM attendance_sessions s WHERE s.id = attendance_sessions.id)
+  );
+
+-- A student sees their own record in any session, plus every record for
+-- sessions belonging to their own department + level (the live "class
+-- roster" shown during a session, and the attendance register). A lecturer
+-- sees every record for sessions they personally own. Nobody gets a
+-- different department/level's attendance history just by being logged in.
+CREATE POLICY "records readable by the right person" ON attendance_records
+  FOR SELECT TO authenticated USING (
+    student_profile_id = auth.uid()
+    OR EXISTS (
+      SELECT 1 FROM attendance_sessions s
+      WHERE s.id = session_id AND s.lecturer_id = auth.uid()
+    )
+    OR EXISTS (
+      SELECT 1 FROM attendance_sessions s
+      JOIN courses c ON c.id = s.course_id
+      JOIN profiles me ON me.id = auth.uid()
+      WHERE s.id = session_id
+        AND c.department_id = me.department_id
+        AND c.level IS NOT DISTINCT FROM me.level
+    )
+  );
+
+-- A device can only record ITS OWN scan, as 'present', against a session
+-- that is actually open right now for the matching course. This stops a
+-- client from calling the API directly to backdate/forge attendance for a
+-- closed or future session, or to write an 'absent' record for someone
+-- else through this path (that's the lecturer-only policy below).
 CREATE POLICY "a scanning device can record its own scan" ON attendance_records
-  FOR INSERT TO authenticated WITH CHECK (scanned_by_profile_id = auth.uid());
+  FOR INSERT TO authenticated WITH CHECK (
+    scanned_by_profile_id = auth.uid()
+    AND status = 'present'
+    AND overridden_by_profile_id IS NULL
+    AND EXISTS (
+      SELECT 1 FROM attendance_sessions s
+      WHERE s.id = session_id
+        AND s.course_id = attendance_records.course_id
+        AND s.closed_at IS NULL
+        AND s.expires_at > NOW()
+    )
+  );
+
+-- Absences may only be recorded by the lecturer who owns that specific
+-- session -- not by any lecturer account for any course -- and only as
+-- 'absent' with no scanning device attached.
 CREATE POLICY "lecturers can record absences" ON attendance_records
   FOR INSERT TO authenticated WITH CHECK (
-    EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'lecturer')
+    status = 'absent'
+    AND scanned_by_profile_id IS NULL
+    AND EXISTS (
+      SELECT 1 FROM attendance_sessions s
+      WHERE s.id = session_id
+        AND s.course_id = attendance_records.course_id
+        AND s.lecturer_id = auth.uid()
+    )
   );
+
+-- Same ownership scoping for manual overrides: a lecturer can only correct
+-- records belonging to their own session, never another lecturer's.
 CREATE POLICY "lecturers can override records" ON attendance_records
-  FOR UPDATE TO authenticated USING (
-    EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'lecturer')
+  FOR UPDATE TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM attendance_sessions s
+      WHERE s.id = attendance_records.session_id AND s.lecturer_id = auth.uid()
+    )
+  )
+  WITH CHECK (
+    EXISTS (
+      SELECT 1 FROM attendance_sessions s
+      WHERE s.id = session_id AND s.lecturer_id = auth.uid()
+    )
   );
+
+-- No DELETE policy is defined for any table above: with RLS enabled, that
+-- means every role (anon, authenticated) is denied DELETE by default. Rows
+-- are only ever removed by an ON DELETE CASCADE from a parent (e.g.
+-- deleting a course/session) or direct admin access -- never by a client.
 
 -- ============================================================
 -- 8. Auth User Trigger (Safely handles automatic profile creation)
@@ -294,7 +413,14 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
-GRANT EXECUTE ON FUNCTION public.record_2fa_attendance(UUID, TEXT, UUID, UUID, TEXT) TO authenticated;
+-- Not called anywhere in the app (attendance-repository.ts inserts into
+-- attendance_records directly instead). Left un-granted on purpose: this
+-- function is SECURITY DEFINER, so it bypasses every RLS policy above --
+-- granting it to `authenticated` would let any signed-in user write any
+-- status for any student in any session, regardless of the RLS hardening
+-- on attendance_records. Grant EXECUTE explicitly if/when something in the
+-- app actually calls it, after adding an auth.uid()-based ownership check
+-- to the function body itself (mirroring the RLS policies above).
 
 -- Function to automatically mark remaining un-scanned students as ABSENT when session closes
 CREATE OR REPLACE FUNCTION public.close_session_and_mark_absent(
@@ -345,7 +471,16 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
-GRANT EXECUTE ON FUNCTION public.close_session_and_mark_absent(UUID) TO authenticated;
+-- Not granted to `authenticated` on purpose. This is SECURITY DEFINER and
+-- has no ownership check of its own, so if any signed-in user could call it
+-- directly they could force-close and mass-mark-absent someone else's live
+-- session. It only needs to run as: (a) the function owner calling it
+-- internally from finalize_expired_sessions() (see
+-- supabase/enable-auto-finalize-cron.sql) -- which needs no grant, since a
+-- SECURITY DEFINER function's owner always has implicit EXECUTE on its own
+-- objects -- or (b) a lecturer ending their own session early, which goes
+-- through closeSession()/markAbsentForSession() in the app (plain
+-- table writes, governed by the RLS policies above), not this RPC.
 
 -- ============================================================
 -- 10. SEED DATA
@@ -476,7 +611,17 @@ BEGIN
     encrypted_password = EXCLUDED.encrypted_password,
     email_confirmed_at = NOW(),
     raw_user_meta_data = EXCLUDED.raw_user_meta_data,
-    updated_at = NOW();
+    updated_at = NOW(),
+    -- GoTrue's Go code expects these to always be '' rather than NULL --
+    -- a NULL here makes it fail to even read the row, so every sign-in
+    -- for that account errors with "database error querying schema"
+    -- regardless of the password. Re-affirmed here (not just on initial
+    -- insert) so re-running this script repairs any row left NULL by an
+    -- older version of this function.
+    confirmation_token = COALESCE(auth.users.confirmation_token, ''),
+    recovery_token = COALESCE(auth.users.recovery_token, ''),
+    email_change = COALESCE(auth.users.email_change, ''),
+    email_change_token_new = COALESCE(auth.users.email_change_token_new, '');
 
   -- 2. Insert into auth.identities (Required for GoTrue v2+ Auth Server)
   BEGIN
@@ -580,29 +725,35 @@ SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000104'::uuid, 'l
 SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000105'::uuid, 'lecturer.act.bat402@school.edu', 'Password123!', 'Mr Ndepeng J.', 'lecturer', 'dept-act', NULL, NULL, 'STF-ACT-402');
 
 -- 2. HRM Courses Lecturers
+-- BMG406/SPT100/BMG410 are general courses also taught in ACT/LOT/CSC by
+-- the same person -- see part G below, which points all four departments'
+-- rows at that one ACT-seeded account instead of seeding a separate login
+-- per department for the same lecturer.
 SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000201'::uuid, 'lecturer.hrm.hrm402@school.edu', 'Password123!', 'Mme Nebane B.', 'lecturer', 'dept-hrm', NULL, NULL, 'STF-HRM-402');
-SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000202'::uuid, 'lecturer.hrm.bmg406@school.edu', 'Password123!', 'Dr. Ngala Y.', 'lecturer', 'dept-hrm', NULL, NULL, 'STF-HRM-406');
-SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000203'::uuid, 'lecturer.hrm.spt100@school.edu', 'Password123!', 'Mr Lyonga S. (HRM)', 'lecturer', 'dept-hrm', NULL, NULL, 'STF-HRM-100');
 SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000204'::uuid, 'lecturer.hrm.hrm410@school.edu', 'Password123!', 'Mr Bukeh J.', 'lecturer', 'dept-hrm', NULL, NULL, 'STF-HRM-410');
-SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000205'::uuid, 'lecturer.hrm.bmg410@school.edu', 'Password123!', 'Dr. Efande J. (HRM)', 'lecturer', 'dept-hrm', NULL, NULL, 'STF-HRM-411');
 
 -- 3. Logistics Courses Lecturers
-SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000301'::uuid, 'lecturer.lot.bmg406@school.edu', 'Password123!', 'Dr. Ngala Y. (LOT)', 'lecturer', 'dept-lot', NULL, NULL, 'STF-LOT-406');
-SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000302'::uuid, 'lecturer.lot.spt100@school.edu', 'Password123!', 'Mr Lyonga S. (LOT)', 'lecturer', 'dept-lot', NULL, NULL, 'STF-LOT-100');
 SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000303'::uuid, 'lecturer.lot.ltm402@school.edu', 'Password123!', 'Mme Ngwa P.', 'lecturer', 'dept-lot', NULL, NULL, 'STF-LOT-402');
 SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000304'::uuid, 'lecturer.lot.ltm404@school.edu', 'Password123!', 'Mr Chia E.', 'lecturer', 'dept-lot', NULL, NULL, 'STF-LOT-404');
-SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000305'::uuid, 'lecturer.lot.bmg410@school.edu', 'Password123!', 'Dr. Efande J. (LOT)', 'lecturer', 'dept-lot', NULL, NULL, 'STF-LOT-410');
 
 -- 4. Software Engineering Courses Lecturers
 SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000401'::uuid, 'lecturer.csc.hts416@school.edu', 'Password123!', 'Mr Ayuk H.', 'lecturer', 'dept-csc', NULL, NULL, 'STF-CSC-416');
-SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000402'::uuid, 'lecturer.csc.bmg406@school.edu', 'Password123!', 'Dr. Ngala Y. (CSC)', 'lecturer', 'dept-csc', NULL, NULL, 'STF-CSC-406');
 SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000403'::uuid, 'lecturer.csc.hts404@school.edu', 'Password123!', 'Mr Kingue P.', 'lecturer', 'dept-csc', NULL, NULL, 'STF-CSC-404');
 SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000404'::uuid, 'lecturer.csc.hts412@school.edu', 'Password123!', 'Mr Bomoke P.', 'lecturer', 'dept-csc', NULL, NULL, 'STF-CSC-412');
-SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000405'::uuid, 'lecturer.csc.spt100@school.edu', 'Password123!', 'Mr Lyonga S. (CSC)', 'lecturer', 'dept-csc', NULL, NULL, 'STF-CSC-100');
 SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000406'::uuid, 'lecturer.csc.hts414@school.edu', 'Password123!', 'Dr. Tabot A.', 'lecturer', 'dept-csc', NULL, NULL, 'STF-CSC-414');
-SELECT public.seed_user_account('e5000000-0000-4000-8000-000000000407'::uuid, 'lecturer.csc.bmg410@school.edu', 'Password123!', 'Dr. Efande J. (CSC)', 'lecturer', 'dept-csc', NULL, NULL, 'STF-CSC-410');
 
 -- G. Link Courses to Their Designated Lecturer Accounts
+--
+-- BMG406 (Entrepreneurship), SPT100 (Sports), and BMG410 (Cameroon Business
+-- Environment) are each taught by one person across all four departments --
+-- the seed used to give that person a separate login per department (e.g.
+-- "Dr. Ngala Y." / "Dr. Ngala Y. (HRM)" / "(LOT)" / "(CSC)" were all the
+-- same lecturer). All four departments' rows for each of those three
+-- subjects now point at the single ACT-seeded account for that subject, so
+-- one login covers every department's session for it. See
+-- supabase/remove-duplicate-lecturer-logins.sql to clean up the
+-- now-unused HRM/LOT/CSC accounts this replaces, if this schema was run
+-- before this change.
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000101'::uuid WHERE id = 'course-act-bmg406';
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000102'::uuid WHERE id = 'course-act-spt100';
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000103'::uuid WHERE id = 'course-act-bmg410';
@@ -610,24 +761,24 @@ UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000104'::uuid WH
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000105'::uuid WHERE id = 'course-act-bat402';
 
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000201'::uuid WHERE id = 'course-hrm-hrm402';
-UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000202'::uuid WHERE id = 'course-hrm-bmg406';
-UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000203'::uuid WHERE id = 'course-hrm-spt100';
+UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000101'::uuid WHERE id = 'course-hrm-bmg406';
+UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000102'::uuid WHERE id = 'course-hrm-spt100';
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000204'::uuid WHERE id = 'course-hrm-hrm410';
-UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000205'::uuid WHERE id = 'course-hrm-bmg410';
+UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000103'::uuid WHERE id = 'course-hrm-bmg410';
 
-UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000301'::uuid WHERE id = 'course-lot-bmg406';
-UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000302'::uuid WHERE id = 'course-lot-spt100';
+UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000101'::uuid WHERE id = 'course-lot-bmg406';
+UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000102'::uuid WHERE id = 'course-lot-spt100';
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000303'::uuid WHERE id = 'course-lot-ltm402';
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000304'::uuid WHERE id = 'course-lot-ltm404';
-UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000305'::uuid WHERE id = 'course-lot-bmg410';
+UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000103'::uuid WHERE id = 'course-lot-bmg410';
 
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000401'::uuid WHERE id = 'course-csc-hts416';
-UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000402'::uuid WHERE id = 'course-csc-bmg406';
+UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000101'::uuid WHERE id = 'course-csc-bmg406';
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000403'::uuid WHERE id = 'course-csc-hts404';
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000404'::uuid WHERE id = 'course-csc-hts412';
-UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000405'::uuid WHERE id = 'course-csc-spt100';
+UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000102'::uuid WHERE id = 'course-csc-spt100';
 UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000406'::uuid WHERE id = 'course-csc-hts414';
-UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000407'::uuid WHERE id = 'course-csc-bmg410';
+UPDATE courses SET lecturer_id = 'e5000000-0000-4000-8000-000000000103'::uuid WHERE id = 'course-csc-bmg410';
 
 -- Force PostgREST to reload schema cache
 NOTIFY pgrst, 'reload schema';
