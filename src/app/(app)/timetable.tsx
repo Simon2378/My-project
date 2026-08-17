@@ -1,7 +1,8 @@
-// The "Timetable" tab — the full Monday-Saturday schedule for the user's
-// department (and level, if they're a student), grouped by day. Reads from
-// data/seed.ts; add more TimetableEntry rows there as more timetables come
-// in and this screen updates automatically, no changes needed here.
+// The "Timetable" tab — the full Monday-Saturday schedule, grouped by day.
+// Students see their own department + level; lecturers see only the
+// classes for courses they're actually assigned to teach (which can span
+// more than one department/level, e.g. a shared course taught to several
+// cohorts), not their whole department's schedule.
 //
 // Each day gets its own accent color (constants/theme.ts's
 // WeekdayAccentColors) — a colored day badge, a matching left-border
@@ -23,7 +24,10 @@ import {
 } from "@/constants/theme";
 import { useAuth } from "@/context/auth-context";
 import { findCourse } from "@/data/courses-repository";
-import { listTimetableForDepartment } from "@/data/timetable-repository";
+import {
+  listTimetableForDepartment,
+  listTimetableForLecturer,
+} from "@/data/timetable-repository";
 import { Course, DayOfWeek, TimetableEntry } from "@/types/models";
 
 const DAYS: DayOfWeek[] = [
@@ -50,6 +54,7 @@ function emptyGroups(): Record<DayOfWeek, EntryWithCourse[]> {
 
 export default function TimetableScreen() {
   const { user } = useAuth();
+  const isLecturer = user?.role === "lecturer";
   const [selectedCourseForQr, setSelectedCourseForQr] = useState<Course | null>(null);
   const [entriesByDay, setEntriesByDay] =
     useState<Record<DayOfWeek, EntryWithCourse[]>>(emptyGroups());
@@ -58,11 +63,13 @@ export default function TimetableScreen() {
     if (!user) return;
     (async () => {
       try {
-        const level = user.role === "student" ? user.level : undefined;
-        const entries = await listTimetableForDepartment(
-          user.departmentId,
-          level,
-        );
+        // Lecturers only see classes for courses they're actually teaching
+        // (could span multiple departments/levels); students see their own
+        // department + level.
+        const entries =
+          user.role === "lecturer"
+            ? await listTimetableForLecturer(user.id)
+            : await listTimetableForDepartment(user.departmentId, user.level);
         // Attach each entry's Course details (code/title) so the UI doesn't
         // have to look them up separately while rendering.
         const withCourses = await Promise.all(
@@ -149,7 +156,7 @@ export default function TimetableScreen() {
                         <ThemedText type="small" themeColor="textSecondary">
                           {entry.venue}
                         </ThemedText>
-                        {entry.course && (
+                        {entry.course && isLecturer && (
                           <PrimaryButton
                             label="Course QR"
                             onPress={() => setSelectedCourseForQr(entry.course ?? null)}

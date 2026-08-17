@@ -68,7 +68,10 @@ export default function ProfileScreen() {
                 Show this to confirm your identity when marking attendance, or print it on your ID card.
               </ThemedText>
               <ThemedView style={styles.qrWrapper}>
-                <QrCode value={encodeQrPayload({ kind: 'student-id', studentId: user.studentId })} />
+                <QrCode
+                  value={encodeQrPayload({ kind: 'student-id', studentId: user.studentId })}
+                  fileName={`${user.studentId}-id-qr`}
+                />
               </ThemedView>
             </ThemedView>
           )}

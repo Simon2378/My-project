@@ -13,7 +13,13 @@ import {
 import { distanceInMeters } from "@/data/geo";
 
 export type LocationCheckResult =
-  | { ok: true; distanceMeters: number; accuracyMeters: number }
+  | {
+      ok: true;
+      distanceMeters: number;
+      accuracyMeters: number;
+      latitude: number;
+      longitude: number;
+    }
   | {
       ok: false;
       reason:
@@ -36,7 +42,15 @@ export async function checkAttendanceLocation(): Promise<LocationCheckResult> {
   // what SKIP_LOCATION_CHECK_IN_DEV is set to.
   const SKIP_LOCATION_CHECK_IN_DEV = true;
   if (__DEV__ && SKIP_LOCATION_CHECK_IN_DEV) {
-    return { ok: true, distanceMeters: 0, accuracyMeters: 0 };
+    // Reports the real attendance coordinates (not 0,0) so the server-side
+    // radius check in schema.sql still passes during local dev testing.
+    return {
+      ok: true,
+      distanceMeters: 0,
+      accuracyMeters: 0,
+      latitude: ATTENDANCE_LOCATION.latitude,
+      longitude: ATTENDANCE_LOCATION.longitude,
+    };
   }
 
   const servicesEnabled = await Location.hasServicesEnabledAsync();
@@ -108,5 +122,11 @@ export async function checkAttendanceLocation(): Promise<LocationCheckResult> {
     };
   }
 
-  return { ok: true, distanceMeters, accuracyMeters: second.accuracy ?? 0 };
+  return {
+    ok: true,
+    distanceMeters,
+    accuracyMeters: second.accuracy ?? 0,
+    latitude: second.latitude,
+    longitude: second.longitude,
+  };
 }

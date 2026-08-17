@@ -36,13 +36,6 @@
           "imageWidth": 76
         }
       ],
-      [
-        "expo-media-library",
-        {
-          "photosPermission": "Allow $(PRODUCT_NAME) to save course QR codes to your photos.",
-          "savePhotosPermission": "Allow $(PRODUCT_NAME) to save course QR codes to your photos."
-        }
-      ],
       "expo-sharing"
     ],
     "experiments": {

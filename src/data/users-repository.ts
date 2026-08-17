@@ -139,9 +139,12 @@ export async function listStudentsForDepartmentLevel(
   return listAllStudents();
 }
 
-// Every student account in the whole school, regardless of department or
-// level — used by the lecturer-facing Students directory (any lecturer can
-// browse every student, not just their own department's).
+// Queries every student row with no department/level filter of its own —
+// but what actually comes back is scoped by the "profiles readable by the
+// right person" RLS policy in schema.sql, which only lets a lecturer see
+// students in a department + level they're actually assigned to teach
+// (via courses.lecturer_id). So despite the unfiltered query here, this
+// naturally returns only "their" students, not the whole school.
 export async function listAllStudents(): Promise<StudentAccount[]> {
   const { data, error } = await supabase
     .from("profiles")

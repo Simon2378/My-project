@@ -1,6 +1,9 @@
 // Read-only access to the timetable stored in Supabase.
 
-import { listCoursesForDepartment } from "@/data/courses-repository";
+import {
+  listCoursesForDepartment,
+  listCoursesTaughtByLecturer,
+} from "@/data/courses-repository";
 import { supabase } from "@/types/lib/supabase";
 import { Level, TimetableEntry } from "@/types/models";
 
@@ -33,6 +36,19 @@ export async function listTimetableForDepartment(
   const [entries, courses] = await Promise.all([
     listTimetableEntries(),
     listCoursesForDepartment(departmentId, level),
+  ]);
+  const courseIds = new Set(courses.map((course) => course.id));
+  return entries.filter((entry) => courseIds.has(entry.courseId));
+}
+
+// A lecturer's own timetable: only the classes for courses they're
+// actually assigned to teach, not their whole department's schedule.
+export async function listTimetableForLecturer(
+  lecturerId: string,
+): Promise<TimetableEntry[]> {
+  const [entries, courses] = await Promise.all([
+    listTimetableEntries(),
+    listCoursesTaughtByLecturer(lecturerId),
   ]);
   const courseIds = new Set(courses.map((course) => course.id));
   return entries.filter((entry) => courseIds.has(entry.courseId));

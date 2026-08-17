@@ -19,6 +19,21 @@ export async function listCourses(): Promise<Course[]> {
   return (data ?? []).map(mapCourseRow);
 }
 
+// Only the courses this specific lecturer is actually assigned to teach
+// (courses.lecturer_id) -- used for the lecturer's own Timetable/Home view,
+// as opposed to listCoursesForDepartment below, which intentionally casts
+// a wider net for the course picker on the Session/Register screens.
+export async function listCoursesTaughtByLecturer(
+  lecturerId: string,
+): Promise<Course[]> {
+  const { data, error } = await supabase
+    .from("courses")
+    .select("*")
+    .eq("lecturer_id", lecturerId);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map(mapCourseRow);
+}
+
 export async function findCourse(id: string): Promise<Course | undefined> {
   const { data, error } = await supabase
     .from("courses")

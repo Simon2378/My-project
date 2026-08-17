@@ -43,7 +43,7 @@ export function CourseQrModal({ course, visible, onClose }: CourseQrModalProps) 
             </ThemedView>
 
             <ThemedView style={styles.qrWrapper}>
-              <QrCode value={qrValue} size={200} />
+              <QrCode value={qrValue} size={200} fileName={`${course.code}-qr`} />
             </ThemedView>
 
             <ThemedView style={styles.badge}>

@@ -15,7 +15,10 @@ import { MaxContentWidth, Radius, Shadows, Spacing } from "@/constants/theme";
 import { useAuth } from "@/context/auth-context";
 import { findCourse } from "@/data/courses-repository";
 import { findDepartment } from "@/data/departments-repository";
-import { listTimetableForDepartment } from "@/data/timetable-repository";
+import {
+  listTimetableForDepartment,
+  listTimetableForLecturer,
+} from "@/data/timetable-repository";
 import { Course, DayOfWeek, TimetableEntry } from "@/types/models";
 
 const DAY_NAMES: DayOfWeek[] = [
@@ -50,12 +53,13 @@ export default function HomeScreen() {
         const department = await findDepartment(user.departmentId);
         setDepartmentName(department?.name ?? "");
 
-        // Lecturers see their whole department's timetable; students only see their own level.
-        const level = user.role === "student" ? user.level : undefined;
-        const entries = await listTimetableForDepartment(
-          user.departmentId,
-          level,
-        );
+        // Lecturers only see classes for courses they're actually teaching
+        // (could span multiple departments/levels); students see their own
+        // department + level.
+        const entries =
+          user.role === "lecturer"
+            ? await listTimetableForLecturer(user.id)
+            : await listTimetableForDepartment(user.departmentId, user.level);
         const today = todayName();
         const entriesToday = entries.filter((entry) => entry.day === today);
         const withCourses = await Promise.all(
@@ -134,7 +138,7 @@ export default function HomeScreen() {
                       {entry.lecturer}
                     </ThemedText>
                   ) : null}
-                  {entry.course && (
+                  {entry.course && isLecturer && (
                     <PrimaryButton
                       label="View Course QR"
                       onPress={() => setSelectedCourseForQr(entry.course ?? null)}

@@ -42,3 +42,6 @@ example
 # generated native folders
 /ios
 /android
+
+# Claude Code local tool state (plugin toggles, session locks — not part of the app)
+.claude/

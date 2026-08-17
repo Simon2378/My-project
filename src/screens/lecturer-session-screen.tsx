@@ -17,11 +17,9 @@
 // the only way a record changes after the 30-minute window closes:
 // students can no longer scan their way in at that point no matter what.
 
-import { File, Paths } from "expo-file-system";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -33,7 +31,7 @@ import {
   AttendanceRosterRow,
 } from "@/components/attendance-roster-list";
 import { PrimaryButton } from "@/components/primary-button";
-import { QrCode, QrCodeHandle } from "@/components/qr-code";
+import { QrCode } from "@/components/qr-code";
 import { SelectField } from "@/components/select-field";
 import { ThemedText } from "@/components/themed-text";
 import { ThemedView } from "@/components/themed-view";
@@ -93,8 +91,6 @@ export default function LecturerSessionScreen() {
   // Guards against running the auto-finalize (mark absentees + close)
   // more than once for the same session as the countdown re-renders every second.
   const finalizedSessionIdRef = useRef<string | null>(null);
-  // Lets handleSaveQr reach into the rendered QR code to grab its image data.
-  const qrRef = useRef<QrCodeHandle>(null);
 
   const selectedCourse = courses.find((course) => course.id === courseId);
   const presentEntries = entries.filter((entry) => entry.status === "present");
@@ -309,44 +305,6 @@ export default function LecturerSessionScreen() {
     }
   }
 
-  // Saves the currently-shown QR code as an image in the phone's Photos
-  // app, so it can be printed or shared. Native only — expo-media-library
-  // has no web support, so the web build shows a "right-click to save"
-  // hint instead (see the JSX below). The import itself is dynamic, not
-  // just the usage: expo-media-library throws as soon as it's evaluated
-  // on web (its module top-level extends a native-only base class), so a
-  // static import would crash the web bundle even though this function is
-  // never called there.
-  function handleSaveQr() {
-    if (!selectedCourse) return;
-    qrRef.current?.toDataURL(async (base64) => {
-      try {
-        const { Asset, requestPermissionsAsync } =
-          await import("expo-media-library");
-        const permission = await requestPermissionsAsync();
-        if (!permission.granted) {
-          Alert.alert(
-            "Permission needed",
-            "Allow photo library access to save the QR code.",
-          );
-          return;
-        }
-        const file = new File(Paths.cache, `${selectedCourse.code}-qr.png`);
-        file.write(base64, { encoding: "base64" });
-        await Asset.create(file.uri);
-        Alert.alert(
-          "Saved",
-          `${selectedCourse.code}'s QR code was saved to your Photos.`,
-        );
-      } catch (err) {
-        Alert.alert(
-          "Could not save",
-          err instanceof Error ? err.message : "Something went wrong.",
-        );
-      }
-    });
-  }
-
   // Ending early still goes through the same finalize step as running out
   // the clock — whoever hasn't scanned yet gets marked absent right away.
   async function handleEnd() {
@@ -441,11 +399,11 @@ export default function LecturerSessionScreen() {
                   same image every time for this course (see encodeQrPayload) */}
               <ThemedView style={styles.qrWrapper}>
                 <QrCode
-                  ref={qrRef}
                   value={encodeQrPayload({
                     kind: "course",
                     courseId: selectedCourse.id,
                   })}
+                  fileName={`${selectedCourse.code}-qr`}
                 />
               </ThemedView>
 
@@ -461,36 +419,10 @@ export default function LecturerSessionScreen() {
                       kind: "department",
                       departmentId: selectedCourse.departmentId,
                     })}
+                    fileName={`${selectedCourse.departmentId}-qr`}
                   />
                 </ThemedView>
               </ThemedView>
-
-              <ThemedText
-                type="small"
-                themeColor="textSecondary"
-                style={styles.centerText}
-              >
-                Both QR codes can be saved to your phone gallery for printing or
-                sharing.
-              </ThemedText>
-
-              {Platform.OS === "web" ? (
-                <ThemedText
-                  type="small"
-                  themeColor="textSecondary"
-                  style={styles.centerText}
-                >
-                  Right-click the QR code above and choose &quot;Save
-                  image&quot; to download it.
-                </ThemedText>
-              ) : (
-                <PrimaryButton
-                  label="Save QR to Photos"
-                  variant="secondary"
-                  onPress={handleSaveQr}
-                  style={styles.actionButton}
-                />
-              )}
 
               {!session && (
                 <PrimaryButton

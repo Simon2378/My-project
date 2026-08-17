@@ -119,6 +119,47 @@ CREATE INDEX IF NOT EXISTS idx_attendance_records_session_id ON attendance_recor
 CREATE INDEX IF NOT EXISTS idx_attendance_records_student_profile_id ON attendance_records (student_profile_id);
 
 -- ============================================================
+-- 6b. Helper functions for RLS policies below
+-- ============================================================
+-- profiles' own SELECT/UPDATE policies need to check the CURRENT user's
+-- own role/department/level. A plain subquery like
+-- `SELECT role FROM profiles WHERE id = auth.uid()` written directly
+-- inside profiles' own policy causes Postgres to raise "infinite
+-- recursion detected in policy for relation \"profiles\"" -- evaluating
+-- that subquery re-triggers the very policy being evaluated, forever.
+-- SECURITY DEFINER functions run as their owner (the table owner), which
+-- bypasses RLS on that table entirely, breaking the cycle.
+CREATE OR REPLACE FUNCTION public.current_profile_role()
+RETURNS TEXT LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+  SELECT role FROM public.profiles WHERE id = auth.uid();
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_profile_department_id()
+RETURNS TEXT LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+  SELECT department_id FROM public.profiles WHERE id = auth.uid();
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_profile_level()
+RETURNS TEXT LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+  SELECT level FROM public.profiles WHERE id = auth.uid();
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_profile_email()
+RETURNS TEXT LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+  SELECT email FROM public.profiles WHERE id = auth.uid();
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_profile_student_id()
+RETURNS TEXT LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+  SELECT student_id FROM public.profiles WHERE id = auth.uid();
+$$;
+
+CREATE OR REPLACE FUNCTION public.current_profile_staff_id()
+RETURNS TEXT LANGUAGE sql SECURITY DEFINER STABLE SET search_path = public AS $$
+  SELECT staff_id FROM public.profiles WHERE id = auth.uid();
+$$;
+
+-- ============================================================
 -- 7. Row Level Security (RLS)
 -- ============================================================
 ALTER TABLE departments ENABLE ROW LEVEL SECURITY;
@@ -149,24 +190,31 @@ CREATE POLICY "departments readable by anyone" ON departments FOR SELECT USING (
 CREATE POLICY "courses readable by anyone" ON courses FOR SELECT USING (true);
 CREATE POLICY "timetable readable by anyone" ON timetable_entries FOR SELECT USING (true);
 
--- Every authenticated user can always read their own row. Lecturers can
--- browse the full student/lecturer directory (the Students tab, and
--- resolving any scanned student ID QR). Everyone else is scoped to their
--- own department + level -- e.g. a student's class roster can resolve
--- classmates' names/IDs -- rather than every profile in the school (email,
--- address, staff/student ID) being readable by any signed-in account. Not
--- reachable by the `anon` role at all anymore -- nothing in the app should
--- ever look up a profile before the user is genuinely authenticated (see
+-- Every authenticated user can always read their own row. A lecturer can
+-- see a student only if that student is in the department + level of a
+-- course the lecturer is actually assigned to teach (courses.lecturer_id)
+-- -- not every student in the school, and not another lecturer's class.
+-- Everyone else (students) is scoped to their own department + level --
+-- e.g. a student's class roster can resolve classmates' names/IDs --
+-- rather than every profile in the school (email, address, staff/student
+-- ID) being readable by any signed-in account. Not reachable by the
+-- `anon` role at all anymore -- nothing in the app should ever look up a
+-- profile before the user is genuinely authenticated (see
 -- verifyCredentials in users-repository.ts, which used to have a
 -- password-less email-lookup fallback that relied on this being world
 -- readable -- that fallback has been removed).
 CREATE POLICY "profiles readable by the right person" ON profiles
   FOR SELECT TO authenticated USING (
     auth.uid() = id
-    OR EXISTS (SELECT 1 FROM profiles me WHERE me.id = auth.uid() AND me.role = 'lecturer')
+    OR EXISTS (
+      SELECT 1 FROM courses c
+      WHERE c.lecturer_id = auth.uid()
+        AND c.department_id = profiles.department_id
+        AND c.level IS NOT DISTINCT FROM profiles.level
+    )
     OR (
-      department_id = (SELECT me.department_id FROM profiles me WHERE me.id = auth.uid())
-      AND level IS NOT DISTINCT FROM (SELECT me.level FROM profiles me WHERE me.id = auth.uid())
+      department_id = public.current_profile_department_id()
+      AND level IS NOT DISTINCT FROM public.current_profile_level()
     )
   );
 
@@ -184,12 +232,12 @@ CREATE POLICY "users can update their own profile" ON profiles
   USING (auth.uid() = id)
   WITH CHECK (
     auth.uid() = id
-    AND role = (SELECT p.role FROM profiles p WHERE p.id = auth.uid())
-    AND department_id = (SELECT p.department_id FROM profiles p WHERE p.id = auth.uid())
-    AND email = (SELECT p.email FROM profiles p WHERE p.id = auth.uid())
-    AND student_id IS NOT DISTINCT FROM (SELECT p.student_id FROM profiles p WHERE p.id = auth.uid())
-    AND level IS NOT DISTINCT FROM (SELECT p.level FROM profiles p WHERE p.id = auth.uid())
-    AND staff_id IS NOT DISTINCT FROM (SELECT p.staff_id FROM profiles p WHERE p.id = auth.uid())
+    AND role = public.current_profile_role()
+    AND department_id = public.current_profile_department_id()
+    AND email = public.current_profile_email()
+    AND student_id IS NOT DISTINCT FROM public.current_profile_student_id()
+    AND level IS NOT DISTINCT FROM public.current_profile_level()
+    AND staff_id IS NOT DISTINCT FROM public.current_profile_staff_id()
   );
 
 -- Despite the name, this used to have no `TO authenticated` clause, so it
